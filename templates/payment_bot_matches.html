@@ -1126,6 +1126,28 @@ document.addEventListener('change', function(e) {
   }
 });
 
+// Link modals: the row radios are hidden, so the browser can't show its own "pick one"
+// bubble and Link Payment silently did nothing when no row was clicked. Say it in red.
+document.addEventListener('invalid', function(e) {
+  if (!e.target.matches('.link-passport-input')) return;
+  e.preventDefault();
+  var list = e.target.closest('.link-passport-list');
+  var msg = list.nextElementSibling;
+  if (!msg || !msg.classList.contains('link-pick-error')) {
+    msg = document.createElement('div');
+    msg.className = 'link-pick-error text-danger small mb-3';
+    msg.textContent = 'Click a name in the list to select it.';
+    list.after(msg);
+  }
+  msg.style.display = '';
+}, true);
+document.addEventListener('change', function(e) {
+  if (e.target.matches('.link-passport-input')) {
+    var msg = e.target.closest('.link-passport-list').nextElementSibling;
+    if (msg && msg.classList.contains('link-pick-error')) msg.style.display = 'none';
+  }
+});
+
 // Link passport modal: filter rows by name
 document.addEventListener('input', function(e) {
   if (e.target.matches('.link-search')) {

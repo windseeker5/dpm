@@ -2775,6 +2775,72 @@ def find_carts_for_payment(name, amount, reply_to_email=None, transfer_message=N
     return [], 0, None
 
 
+def find_signup_for_payment(name, signups, reply_to_email=None, transfer_message=None,
+                            email_body=None, threshold=85):
+    """Pick the pending payment-first signup one e-transfer pays for.
+
+    `signups` are the candidates already filtered by the caller (no passport yet, pending,
+    Interac, payment-first, exact amount, not part of a cart).
+
+    Tried in order, first hit wins:
+      1. payer name close to the signup name. Several close names: a clear winner (5+ points
+         ahead) wins; otherwise the signup code (MP-INS-xxxxxxx) in the transfer message or
+         email body picks between them.
+      2. payer email (Reply-To) equals the signup email, on exactly one of the candidates —
+         someone signing up a friend with their own email and paying for them.
+
+    Returns (signup, score, rule); signup is None when nothing fits.
+    """
+    from rapidfuzz import fuzz
+    import unicodedata
+
+    def _norm(text):
+        if not text:
+            return ""
+        decomposed = unicodedata.normalize('NFD', text)
+        return ''.join(c for c in decomposed if unicodedata.category(c) != 'Mn').lower().strip()
+
+    payer_name = _norm(name)
+    name_matches = []
+    for s in signups:
+        if not s.user:
+            continue
+        score = fuzz.ratio(payer_name, _norm(s.user.name))
+        if score >= threshold:
+            name_matches.append((s, score))
+
+    if len(name_matches) == 1:
+        return name_matches[0][0], name_matches[0][1], "name"
+
+    if len(name_matches) > 1:
+        scores = [score for _, score in name_matches]
+        if max(scores) - min(scores) >= 5:
+            name_matches.sort(key=lambda pair: -pair[1])
+            return name_matches[0][0], name_matches[0][1], "name"
+
+        code_match = None
+        for pattern_src in (transfer_message, email_body):
+            if pattern_src:
+                code_match = re.search(r'MP-INS-(\d{7})', pattern_src)
+                if code_match:
+                    break
+        if code_match:
+            signup_code = f"MP-INS-{code_match.group(1)}"
+            for s, _ in name_matches:
+                if s.signup_code == signup_code:
+                    return s, 100, "code"
+
+    payer_email = (reply_to_email or "").strip().lower()
+    if payer_email:
+        by_email = [s for s in signups
+                    if s.user and (s.user.email or "").strip().lower() == payer_email]
+        if len(by_email) == 1:
+            s = by_email[0]
+            return s, fuzz.ratio(payer_name, _norm(s.user.name)), "email"
+
+    return None, 0, None
+
+
 def match_gmail_payments_to_passes():
     """Exclusive-lock wrapper around _match_gmail_payments_to_passes_impl().
 
@@ -3199,74 +3265,16 @@ def _match_gmail_payments_to_passes_impl():
 
                 print(f"   Found {len(unmatched_signups)} unmatched payment-first signups for ${payment_amount:.2f}")
 
-                best_signup = None
-                best_signup_score = 0
-
-                # STRATEGY: Name-first matching with signup code for disambiguation
-                # - Most users (~60%) may forget to include the code
-                # - Most names are unique → name matching works fine
-                # - Signup code is a disambiguation tool, not the primary matcher
-
-                # STEP 1: Collect ALL fuzzy name matches above threshold
-                name_matches = []
-                for s in unmatched_signups:
-                    if not s.user:
-                        continue
-                    signup_name_normalized = normalize_name(s.user.name)
-                    score = fuzz.ratio(normalized_payment_name, signup_name_normalized)
-                    if score >= threshold:
-                        name_matches.append((s, score))
-                        print(f"   🔍 Name match: {s.user.name} (Score: {score}%)")
-
-                print(f"   📊 Found {len(name_matches)} name matches above {threshold}% threshold")
-
-                # STEP 2: Decide based on match count
-                if len(name_matches) == 1:
-                    # Single match → use it directly
-                    best_signup = name_matches[0][0]
-                    best_signup_score = name_matches[0][1]
-                    print(f"   ✅ Single match: {best_signup.user.name}")
-
-                elif len(name_matches) > 1:
-                    # Multiple matches → check for ambiguity
-                    scores = [score for _, score in name_matches]
-                    score_range = max(scores) - min(scores)
-
-                    if score_range < 5:  # Ambiguous - scores too close
-                        print(f"   🚨 AMBIGUOUS: {len(name_matches)} matches with similar scores (range: {score_range}%)")
-                        for s, score in name_matches:
-                            print(f"      - {s.user.name}: {score}% (code: {s.signup_code})")
-
-                        # Try to disambiguate using signup code
-                        code_match = None
-                        if transfer_message:
-                            code_match = re.search(r'MP-INS-(\d{7})', transfer_message)
-
-                        # FALLBACK: If not found in transfer_message, search entire email body
-                        if not code_match and email_body:
-                            print(f"   🔍 Searching full email body for signup code...")
-                            code_match = re.search(r'MP-INS-(\d{7})', email_body)
-
-                        if code_match:
-                            signup_code = f"MP-INS-{code_match.group(1)}"
-                            print(f"   🔑 Signup code found: {signup_code}")
-                            # Find which candidate has this code
-                            for s, score in name_matches:
-                                if s.signup_code == signup_code:
-                                    print(f"   ✅ DISAMBIGUATED by code: {signup_code}")
-                                    best_signup = s
-                                    best_signup_score = 100
-                                    break
-
-                        if not best_signup:
-                            # Still ambiguous → flag for manual review (don't auto-match)
-                            print(f"   ⚠️ Cannot disambiguate - needs manual review")
-                    else:
-                        # Clear winner by score
-                        name_matches.sort(key=lambda x: -x[1])
-                        best_signup = name_matches[0][0]
-                        best_signup_score = name_matches[0][1]
-                        print(f"   ✅ Clear winner: {best_signup.user.name} ({best_signup_score}%)")
+                # Name first, signup code to break a tie, then the payer's email
+                # (someone who signed up a friend with their own email and paid for them).
+                best_signup, best_signup_score, signup_rule = find_signup_for_payment(
+                    name, unmatched_signups, reply_to_email=reply_to_email,
+                    transfer_message=transfer_message, email_body=email_body, threshold=threshold,
+                )
+                if best_signup:
+                    print(f"   ✅ Signup match by {signup_rule}: {best_signup.user.name} ({best_signup_score}%)")
+                else:
+                    print(f"   ⚠️ No signup match - needs manual review")
 
                 if best_signup:
                     print(f"\n✅ PAYMENT-FIRST SIGNUP MATCH: {best_signup.user.name} - ${best_signup.requested_amount}")
@@ -3289,7 +3297,9 @@ def _match_gmail_payments_to_passes_impl():
                                 name_score=best_signup_score,
                                 result="MATCHED",
                                 mark_as_paid=True,
-                                note="Matched to signup (payment-first), auto-created passport.",
+                                note=("Matched to signup (payment-first) by payer email, auto-created passport."
+                                      if signup_rule == "email" else
+                                      "Matched to signup (payment-first), auto-created passport."),
                                 email_received_date=email_received_date
                             ))
                             db.session.commit()
