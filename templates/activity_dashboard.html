@@ -8,6 +8,7 @@
 {% from 'macros/button_group.html' import button_group %}
 {% from 'macros/editable_collection.html' import editable_collection %}
 {% from 'macros/input.html' import text_input %}
+{% from 'macros/select.html' import select %}
 {% from 'macros/action_menu.html' import action_menu, dropdown_menu %}
 {% from 'macros/badge.html' import badge %}
 {% from 'macros/filter_tabs.html' import filter_tabs %}
@@ -1081,28 +1082,40 @@ document.addEventListener('DOMContentLoaded', function() {
 {% if renewal %}
 <!-- Passport Renewal Modal -->
 <div class="modal modal-blur fade" id="renewal-modal" tabindex="-1" role="dialog" aria-modal="true">
-  <div class="modal-dialog modal-sm modal-dialog-centered" role="document">
-    <div class="modal-content">
+  <div class="modal-dialog modal-dialog-centered" role="document">
+    <form method="POST" action="{{ url_for('renew_passport', pass_code=renewal.pass_code) }}" class="modal-content">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="return_activity_id" value="{{ activity.id }}">
       <div class="modal-status bg-info"></div>
-      <div class="modal-body text-center py-4">
-        <i class="ti ti-refresh icon mb-2 text-info" style="font-size: 2rem;"></i>
-        <h3>Passport Expired</h3>
-        <div class="text-muted">
-          <strong>{{ renewal.user_name }}</strong><br>
-          {{ renewal.activity_name }} - {{ renewal.passport_type_name }}<br>
-          {{ renewal.sessions }} sessions at ${{ '%.2f'|format(renewal.price) }}
+      <div class="modal-body py-4">
+        <div class="text-center">
+          <i class="ti ti-refresh icon mb-2 text-info" style="font-size: 2rem;"></i>
+          <h3>Passport Expired</h3>
+          <div class="text-muted">
+            <strong>{{ renewal.user_name }}</strong><br>
+            {{ renewal.activity_name }} - {{ renewal.passport_type_name }}
+          </div>
+          <div class="mt-2 mb-3 text-muted">Create a new passport?</div>
         </div>
-        <div class="mt-2 text-muted">Create a new passport?</div>
+        {% call select(id="renewal_passport_type", label="New passport in", name="passport_type_id", required=true,
+           placeholder=("-- Choose --" if not renewal_default_id else None)) %}
+          {% for pt in renewal_choices %}
+            <option value="{{ pt.id }}"
+              data-name="{{ pt.name }}"
+              data-sessions="{{ pt.sessions_included }}"
+              data-price="{{ '%.2f'|format(pt.price_per_user or 0) }}"
+              {% if pt.id == renewal_default_id %}selected{% endif %}>
+              {{ pt.activity.name }} — {{ pt.name }}
+            </option>
+          {% endfor %}
+        {% endcall %}
+        <p class="text-muted mt-2 mb-0" id="renewal-summary">{{ renewal.sessions }} sessions at ${{ '%.2f'|format(renewal.price) }}</p>
       </div>
       <div class="modal-footer">
-        {{ button("No Thanks", variant="link", attrs={"class": "w-100", "data-bs-dismiss": "modal"}) }}
-        <form method="POST" action="{{ url_for('renew_passport', pass_code=renewal.pass_code) }}" class="w-100">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-          <input type="hidden" name="return_activity_id" value="{{ activity.id }}">
-          {{ button("Create New Passport", type="submit", attrs={"class": "w-100"}) }}
-        </form>
+        {{ button("No Thanks", variant="link", attrs={"data-bs-dismiss": "modal"}) }}
+        {{ button("Create New Passport", type="submit") }}
       </div>
-    </div>
+    </form>
   </div>
 </div>
 <script>
@@ -1111,6 +1124,18 @@ document.addEventListener('DOMContentLoaded', function() {
     if (el) {
       var m = new bootstrap.Modal(el);
       m.show();
+    }
+    var choice = document.getElementById('renewal_passport_type');
+    var summary = document.getElementById('renewal-summary');
+    if (choice && summary) {
+      var showSummary = function() {
+        var opt = choice.options[choice.selectedIndex];
+        if (!opt || !opt.value) { summary.textContent = ''; return; }
+        var n = parseInt(opt.dataset.sessions, 10);
+        summary.textContent = opt.dataset.name + ': ' + n + (n === 1 ? ' session' : ' sessions') + ' at $' + opt.dataset.price;
+      };
+      choice.addEventListener('change', showSummary);
+      showSummary();
     }
   });
 </script>

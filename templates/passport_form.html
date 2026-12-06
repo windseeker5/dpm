@@ -237,12 +237,20 @@
     });
   });
 
+  // Editing an existing passport: changing the activity or type only filters the
+  // lists. Never overwrite the saved price and sessions left with defaults, or a
+  // plain Save would quietly refill a half-used passport. The admin edits those
+  // two numbers by hand if needed. A new passport still gets the defaults.
+  const EDITING_EXISTING = {{ 'true' if passport else 'false' }};
+
   function updateActivityDetails(select) {
     const selected = select.options[select.selectedIndex];
     const price = selected.getAttribute("data-price");
     const sessions = selected.getAttribute("data-sessions");
-    if (price) document.getElementById("sold_amt").value = price;
-    if (sessions) document.getElementById("uses_remaining").value = sessions;
+    if (!EDITING_EXISTING) {
+      if (price) document.getElementById("sold_amt").value = price;
+      if (sessions) document.getElementById("uses_remaining").value = sessions;
+    }
 
     // Progressive disclosure: no activity chosen yet -> nothing downstream shows
     const passportTypeSection = document.getElementById("passport-type-section");
@@ -300,8 +308,10 @@
     const selected = select.options[select.selectedIndex];
     const price = selected.getAttribute("data-price");
     const sessions = selected.getAttribute("data-sessions");
-    if (price) document.getElementById("sold_amt").value = price;
-    if (sessions) document.getElementById("uses_remaining").value = sessions;
+    if (!EDITING_EXISTING) {
+      if (price) document.getElementById("sold_amt").value = price;
+      if (sessions) document.getElementById("uses_remaining").value = sessions;
+    }
 
     const finalSection = document.getElementById("passport-final-section");
     finalSection.classList.toggle("d-none", !select.value);

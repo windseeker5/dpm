@@ -7652,6 +7652,7 @@ def redeem_passport_qr(pass_code):
                     'user_name': passport.user.name if passport.user else 'Unknown',
                     'activity_name': activity.name,
                     'passport_type_name': passport_type.name,
+                    'passport_type_id': passport_type.id,
                     'sessions': passport_type.sessions_included,
                     'price': passport_type.price_per_user,
                 }
@@ -7673,7 +7674,25 @@ def edit_passport(passport_id):
         flash("Passport not found.", "error")
         return redirect(url_for("dashboard2"))
 
+    from models import PassportType
+
     if request.method == "POST":
+        # Activity + passport type: validate before touching anything, so a bad
+        # combination never half-saves (a type must belong to the chosen activity).
+        new_activity_id = request.form.get("activity_id", type=int) or passport.activity_id
+        new_activity = db.session.get(Activity, new_activity_id)
+        passport_type_id = request.form.get("passport_type_id", type=int)
+        new_passport_type = db.session.get(PassportType, passport_type_id) if passport_type_id else None
+        if (not new_activity
+                or (passport_type_id and not new_passport_type)
+                or (new_passport_type and new_passport_type.activity_id != new_activity.id)):
+            flash("Choose a passport type that belongs to the selected activity.", "error")
+            return redirect(url_for("edit_passport", passport_id=passport.id))
+
+        old_activity_name = passport.activity.name if passport.activity else None
+        moved = new_activity.id != passport.activity_id
+        passport.activity_id = new_activity.id
+
         # Update passport fields
         passport.sold_amt = float(request.form.get("sold_amt", passport.sold_amt))
         passport.uses_remaining = int(request.form.get("uses_remaining", passport.uses_remaining))
@@ -7691,14 +7710,9 @@ def edit_passport(passport_id):
             passport.user.phone_number = phone_number
         
         # Handle passport type update
-        passport_type_id = request.form.get("passport_type_id")
-        if passport_type_id and passport_type_id != "":
-            passport.passport_type_id = int(passport_type_id)
-            # Update passport type name
-            from models import PassportType
-            passport_type = db.session.get(PassportType, passport.passport_type_id)
-            if passport_type:
-                passport.passport_type_name = passport_type.name
+        if new_passport_type:
+            passport.passport_type_id = new_passport_type.id
+            passport.passport_type_name = new_passport_type.name
         else:
             passport.passport_type_id = None
             passport.passport_type_name = None
@@ -7707,21 +7721,32 @@ def edit_passport(passport_id):
 
         # Log admin action for audit trail
         from models import AdminActionLog
+        action = f"Passport for {passport.user.name if passport.user else 'Unknown'} ({passport.pass_code}) edited by {session.get('admin', 'unknown')}"
+        if moved:
+            action += f" — moved from {old_activity_name} to {new_activity.name}"
         db.session.add(AdminActionLog(
             admin_email=session.get("admin", "unknown"),
-            action=f"Passport for {passport.user.name if passport.user else 'Unknown'} ({passport.pass_code}) edited by {session.get('admin', 'unknown')}"
+            action=action
         ))
         db.session.commit()
 
         flash("Passport updated successfully.", "success")
         return redirect(url_for("activity_dashboard", activity_id=passport.activity_id))
 
-    # 🟢 FIX: fetch activities and pass to template
+    # Active activities, plus the passport's own one even if it was archived since,
+    # so the dropdown always shows where the passport is now.
     activity_list = Activity.query.filter_by(status='active').order_by(Activity.name).all()
-    
-    # Load passport types for the passport's activity
-    from models import PassportType
-    passport_types = PassportType.query.filter_by(activity_id=passport.activity_id, status='active').all()
+    if passport.activity and passport.activity not in activity_list:
+        activity_list.append(passport.activity)
+
+    # Passport types for every activity in the list: the form shows only the chosen
+    # activity's types, so moving a passport to another activity needs them all.
+    passport_types = PassportType.query.filter(
+        PassportType.activity_id.in_([a.id for a in activity_list]),
+        PassportType.status == 'active'
+    ).order_by(PassportType.id).all()
+    if passport.passport_type and passport.passport_type not in passport_types:
+        passport_types.append(passport.passport_type)
 
     return render_template(
         "passport_form.html",
@@ -10741,8 +10766,33 @@ def activity_dashboard(activity_id):
     from utils import get_remaining_capacity
     remaining_capacity = get_remaining_capacity(activity.id)
 
+    # Renewal popup choices: every active passport type of every active activity,
+    # so a passport from last season can be renewed into the new season.
+    renewal_choices = []
+    renewal_default_id = None
+    renewal_prompt = session.get('renewal_prompt')
+    if renewal_prompt:
+        renewal_choices = (PassportType.query.join(Activity, PassportType.activity_id == Activity.id)
+                           .filter(PassportType.status == 'active', Activity.status == 'active')
+                           .order_by(Activity.name, PassportType.name).all())
+        # Default to the same type as before. But when the passport ran out on
+        # another activity's page (e.g. an old-season passport scanned at the new
+        # season), pre-pick this page's type with the same sessions and price; with
+        # no exact match, pre-pick nothing so the admin chooses. Either way one quick
+        # click at the door can't renew into last season by accident.
+        renewal_default_id = renewal_prompt.get('passport_type_id')
+        old_type = db.session.get(PassportType, renewal_default_id) if renewal_default_id else None
+        if old_type and old_type.activity_id != activity.id:
+            match = next((pt for pt in renewal_choices
+                          if pt.activity_id == activity.id
+                          and pt.sessions_included == old_type.sessions_included
+                          and pt.price_per_user == old_type.price_per_user), None)
+            renewal_default_id = match.id if match else None
+
     return render_template(
         "activity_dashboard.html",
+        renewal_choices=renewal_choices,
+        renewal_default_id=renewal_default_id,
         activity=activity,
         remaining_capacity=remaining_capacity,
         signups=signups,
@@ -11330,6 +11380,17 @@ def redeem_passport(pass_code):
     # for backward compatibility with callers that don't send this (e.g. list_passports.html)
     return_activity_id = request.form.get("return_activity_id", type=int) or passport.activity_id
 
+    # Same rule as the QR scanner (redeem_passport_qr): a check-in from another activity's
+    # page is only allowed when that activity inherits this passport's activity. Otherwise
+    # the check-in would count as attendance (context_activity_id) somewhere it doesn't belong.
+    if return_activity_id != passport.activity_id:
+        checkin_activity = db.session.get(Activity, return_activity_id)
+        allowed_ids = [return_activity_id] + (checkin_activity.get_inherited_activity_ids() if checkin_activity else [])
+        if not checkin_activity or passport.activity_id not in allowed_ids:
+            flash("This passport does not belong to this activity.", "error")
+            return redirect(url_for("activity_dashboard", activity_id=checkin_activity.id) if checkin_activity
+                            else url_for("dashboard"))
+
     # 🛡️ Prevent duplicate redemptions (double-click protection)
     global recent_redemptions
     admin_id = session.get("admin", "unknown")
@@ -11427,6 +11488,7 @@ def redeem_passport(pass_code):
                     'user_name': passport.user.name if passport.user else 'Unknown',
                     'activity_name': activity.name,
                     'passport_type_name': passport_type.name,
+                    'passport_type_id': passport_type.id,
                     'sessions': passport_type.sessions_included,
                     'price': passport_type.price_per_user,
                 }
@@ -11454,8 +11516,19 @@ def renew_passport(pass_code):
 
     return_activity_id = request.form.get("return_activity_id", type=int) or expired_passport.activity_id
 
+    # The renewal popup lets the admin pick another activity's passport type
+    # (e.g. the new season). Without a choice, renew the same type as before.
+    from models import PassportType
+    chosen_type_id = request.form.get("passport_type_id", type=int)
+    if chosen_type_id and chosen_type_id != expired_passport.passport_type_id:
+        passport_type = db.session.get(PassportType, chosen_type_id)
+        if not passport_type or not passport_type.activity or passport_type.activity.status != 'active':
+            flash("That activity is no longer active. Cannot renew.", "warning")
+            return redirect(url_for("activity_dashboard", activity_id=return_activity_id))
+    else:
+        passport_type = expired_passport.passport_type
+
     # Validate: passport type must still be active
-    passport_type = expired_passport.passport_type
     if not passport_type or passport_type.status != 'active':
         flash("Passport type is no longer active. Cannot renew.", "warning")
         return redirect(url_for("activity_dashboard", activity_id=return_activity_id))
@@ -11470,7 +11543,7 @@ def renew_passport(pass_code):
     new_passport = Passport(
         pass_code=generate_pass_code(),
         user_id=user.id,
-        activity_id=expired_passport.activity_id,
+        activity_id=passport_type.activity_id,
         passport_type_id=passport_type.id,
         passport_type_name=passport_type.name,
         sold_amt=passport_type.price_per_user,
@@ -11488,6 +11561,7 @@ def renew_passport(pass_code):
     db.session.add(AdminActionLog(
         admin_email=session.get("admin", "unknown"),
         action=f"Passport renewed for {user.name} ({new_passport.pass_code}) from expired {pass_code}"
+               + (f" — in {passport_type.activity.name}" if passport_type.activity_id != expired_passport.activity_id else "")
     ))
     db.session.commit()
 
@@ -11504,7 +11578,7 @@ def renew_passport(pass_code):
         timestamp=now_utc
     )
 
-    flash(f"New passport created for {user.name}!", "success")
+    flash(f"New passport created for {user.name} in {new_passport.activity.name}!", "success")
     return redirect(url_for("activity_dashboard", activity_id=return_activity_id))
 
 
