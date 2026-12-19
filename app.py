@@ -57,7 +57,7 @@ from models import db, Admin, Redemption, Setting, EbankPayment, EmailLog, Incom
 from models import Activity, User, Signup, Passport, PassportType, AdminActionLog
 from models import SurveyTemplate, Survey, SurveyResponse
 from models import StripeTransaction
-from models import Product, Order, CartOrder
+from models import Product, Order, CartOrder, ShopPage, ShopPageEntry
 
 
 # ⚙️ Config
@@ -3700,6 +3700,7 @@ def shop():
     settings = {s.key: s.value for s in Setting.query.all()}
     activities = Activity.query.filter_by(show_in_shop=True, status="active").order_by(Activity.name).all()
     products = Product.query.filter_by(active=True).order_by(Product.name).all()
+    pages = ShopPage.query.filter_by(active=True).order_by(ShopPage.title).all()
 
     # Place and starting price shown on each activity card, so a buyer can tell at a
     # glance whether it's for them without opening the page. One query for all activities.
@@ -3719,7 +3720,7 @@ def shop():
         }
 
     return render_template("shop.html", settings=settings, activities=activities, products=products,
-                            activity_meta=activity_meta, cart_count=_shop_cart_item_count())
+                            pages=pages, activity_meta=activity_meta, cart_count=_shop_cart_item_count())
 
 
 @app.route("/shop/product/<int:product_id>", methods=["GET", "POST"])
@@ -3861,6 +3862,115 @@ def shop_activity(activity_id):
                             remaining_capacity=remaining_capacity, max_qty_by_type=max_qty_by_type,
                             is_sold_out=is_sold_out, available_slots=available_slots,
                             format_slot_label=format_slot_label, cart_count=_shop_cart_item_count())
+
+
+# ---------------------------------------------------------------------------
+# Custom shop pages: a photo, a few steps and one button to another website.
+# Nothing here is sold: no cart, no order, no income. The amount a visitor
+# enters is only what they plan to pay elsewhere.
+# ---------------------------------------------------------------------------
+SHOP_PAGE_MAX_AMOUNT = 100000
+
+
+def _parse_amount(raw):
+    """"25", "25,50", "1 000 $" -> a positive float, or None."""
+    cleaned = re.sub(r"[\s\u00a0\u202f$]", "", raw or "").replace(",", ".")
+    if not re.fullmatch(r"\d+(\.\d{1,2})?", cleaned):
+        return None
+    amount = float(cleaned)
+    return amount if 0 < amount <= SHOP_PAGE_MAX_AMOUNT else None
+
+
+def _parse_suggested_amounts(raw):
+    """"25, 100, 200 $" -> [25.0, 100.0, 200.0]. None when something isn't an amount."""
+    parts = [part for part in re.split(r"[,;]", raw or "") if part.strip()]
+    amounts = [_parse_amount(part) for part in parts]
+    return None if None in amounts else amounts
+
+
+def _shop_page_view_data(page):
+    """Everything shop_page.html needs, from a saved ShopPage."""
+    try:
+        steps = json.loads(page.steps or "[]")
+    except ValueError:
+        steps = []
+    return {
+        "title": page.title, "intro": page.intro or "", "steps": steps,
+        "link_url": page.link_url, "button_text": page.button_text,
+        "collect_info": page.collect_info, "amounts": page.amounts or "",
+        "active": page.active,
+        "photo_url": (url_for("static", filename=f"uploads/product_images/{page.photo_filename}")
+                      if page.photo_filename else None),
+    }
+
+
+def _link_host(link_url):
+    from urllib.parse import urlparse
+    host = urlparse(link_url or "").netloc.split("@")[-1].split(":")[0]
+    return host[4:] if host.startswith("www.") else host
+
+
+def _render_shop_page(data, *, entry=None, show_steps=False, form=None, error=None, preview=False):
+    return render_template(
+        "shop_page.html", page=data, host=_link_host(data["link_url"]), entry=entry,
+        show_form=data["collect_info"] and not entry and not show_steps,
+        suggested_amounts=_parse_suggested_amounts(data["amounts"]) or [],
+        form=form or {}, error=error, preview=preview,
+        settings={s.key: s.value for s in Setting.query.all()},
+        cart_count=_shop_cart_item_count())
+
+
+@app.route("/shop/page/<int:page_id>", methods=["GET", "POST"])
+def shop_page(page_id):
+    """A custom page. When it asks for a name, email and amount, the steps only show once
+    that is filled in (shop_page_steps); otherwise they are right here."""
+    from utils import get_setting
+    page = db.session.get(ShopPage, page_id)
+    if get_setting("SHOP_ENABLED", "False") != "True" or not page or not page.active:
+        return render_template("shop_unavailable.html"), 404
+
+    data = _shop_page_view_data(page)
+    if request.method != "POST":
+        return _render_shop_page(data)
+    if not page.collect_info:
+        return redirect(url_for("shop_page", page_id=page.id))
+
+    form = {key: (request.form.get(key) or "").strip()
+            for key in ("name", "email", "amount_choice", "amount_other")}
+    amount = _parse_amount(form["amount_other"] if form["amount_choice"] in ("", "other")
+                           else form["amount_choice"])
+    error = None
+    if not form["name"] or len(form["name"]) > 150:
+        error = "Entrez votre prénom et votre nom."
+    elif len(form["email"]) > 150 or not re.fullmatch(r"[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+", form["email"]):
+        error = "Entrez une adresse courriel valide."
+    elif amount is None:
+        error = "Choisissez ou entrez un montant."
+    if error:
+        return _render_shop_page(data, form=form, error=error), 400
+
+    # A double click or a page reload must not create a second line.
+    recent = datetime.now(timezone.utc) - timedelta(minutes=15)
+    entry = ShopPageEntry.query.filter(
+        ShopPageEntry.page_id == page.id, ShopPageEntry.email == form["email"],
+        ShopPageEntry.amount == amount, ShopPageEntry.status == "planned",
+        ShopPageEntry.created_dt >= recent.replace(tzinfo=None)).first()
+    if not entry:
+        entry = ShopPageEntry(page_id=page.id, name=form["name"], email=form["email"], amount=amount)
+        db.session.add(entry)
+        db.session.commit()
+    return redirect(url_for("shop_page_steps", token=_thank_you_token(f"page-entry-{entry.id}")))
+
+
+@app.route("/shop/page/steps/<token>")
+def shop_page_steps(token):
+    """The steps, with the visitor's own amount. Signed link: it shows their name."""
+    value = _thank_you_value(token)
+    match = re.fullmatch(r"page-entry-(\d+)", value) if isinstance(value, str) else None
+    entry = db.session.get(ShopPageEntry, int(match.group(1))) if match else None
+    if not entry:
+        return render_template("shop_unavailable.html"), 404
+    return _render_shop_page(_shop_page_view_data(entry.page), entry=entry)
 
 
 @app.route("/shop/cart")
@@ -8090,6 +8200,7 @@ def list_products(product_id=None):
         })
 
     return render_template("products.html", product=product, products=products, rows=rows, tabs=tabs,
+                            page_rows=_shop_page_rows(),
                             q=q, status_filter=status_filter, pagination=pagination,
                             current_filters=current_filters)
 
@@ -8109,6 +8220,265 @@ def delete_product(product_id):
         db.session.commit()
         flash("Product deleted.", "success")
     return redirect(url_for("list_products"))
+
+
+SHOP_PAGE_MAX_STEPS = 10
+
+
+def _shop_page_rows():
+    """Rows for the Pages table under the products list."""
+    entry_counts = dict(db.session.query(ShopPageEntry.page_id, func.count(ShopPageEntry.id))
+                        .group_by(ShopPageEntry.page_id).all())
+    rows = []
+    for page in ShopPage.query.order_by(ShopPage.created_dt.desc()).all():
+        count = entry_counts.get(page.id, 0)
+        people = f"{count} {'person' if count == 1 else 'people'}"
+        visible = "Visible" if page.active else "Hidden"
+        edit_url = url_for("edit_shop_page", page_id=page.id)
+        actions = []
+        if page.collect_info or count:
+            actions.append({"label": "See People", "icon": '<i class="ti ti-users"></i>',
+                            "url": url_for("shop_page_entries", page_id=page.id)})
+        actions += [
+            {"label": "Edit", "icon": '<i class="ti ti-pencil"></i>', "url": edit_url},
+            {"type": "separator"},
+            {"label": "Delete", "icon": '<i class="ti ti-trash"></i>', "attrs": {"data-variant": "destructive",
+                "onclick": f"if(confirm('Delete this page?')) document.getElementById('delete-page-form-{page.id}').submit();"}},
+        ]
+        rows.append({
+            "id": f"page-{page.id}", "page_id": page.id, "avatar_name": page.title,
+            "avatar_url": (url_for("static", filename=f"uploads/product_images/{page.photo_filename}")
+                           if page.photo_filename else None),
+            "primary": page.title, "secondary": _link_host(page.link_url),
+            "link_url": url_for("shop_page_entries", page_id=page.id) if count else edit_url,
+            "cells": [people if page.collect_info or count else "-",
+                      f'<span class="badge bg-{"green" if page.active else "secondary"}-lt">{visible}</span>'],
+            "mobile_badges": [{"text": visible, "variant": "green" if page.active else "secondary"}]
+                             + ([{"text": people, "variant": "secondary"}] if count else []),
+            "actions": actions,
+        })
+    return rows
+
+
+def _shop_page_from_form():
+    """Read the Add/Edit Page form. Returns (data, errors); data has the same shape as
+    _shop_page_view_data(), so the form, the preview and the public page all share it."""
+    from urllib.parse import urlparse
+    form = request.form
+    steps = []
+    for title, detail in zip(form.getlist("step_title"), form.getlist("step_detail")):
+        title, detail = title.strip()[:200], detail.strip()[:500]
+        if title or detail:
+            steps.append({"title": title or detail, "detail": detail if title else ""})
+
+    link_url = form.get("link_url", "").strip()
+    if link_url and "://" not in link_url and not link_url.lower().startswith(("javascript:", "data:", "mailto:")):
+        link_url = f"https://{link_url}"
+    data = {
+        "title": form.get("title", "").strip(), "intro": form.get("intro", "").strip(),
+        "steps": steps[:SHOP_PAGE_MAX_STEPS], "link_url": link_url,
+        "button_text": form.get("button_text", "").strip() or "Continuer",
+        "collect_info": "collect_info" in form, "amounts": form.get("amounts", "").strip(),
+        "active": "active" in form, "photo_url": None,
+    }
+
+    errors = []
+    parsed = urlparse(link_url)
+    if not data["title"]:
+        errors.append("Give your page a title.")
+    if parsed.scheme not in ("http", "https") or "." not in parsed.netloc or re.search(r"\s", link_url):
+        errors.append("Enter the full link of the other website, like https://example.org/form.")
+    if data["collect_info"] and _parse_suggested_amounts(data["amounts"]) is None:
+        errors.append("Suggested amounts must be numbers separated by commas, like 25, 100, 200.")
+    for key, label, limit in (("title", "The title", 150), ("link_url", "The link", 500),
+                              ("button_text", "The button text", 60), ("amounts", "The amounts", 100)):
+        if len(data[key]) > limit:
+            errors.append(f"{label} is too long ({limit} characters maximum).")
+    return data, errors
+
+
+@app.route("/admin/shop-pages/new", methods=["GET", "POST"])
+@app.route("/admin/shop-pages/<int:page_id>/edit", methods=["GET", "POST"])
+def edit_shop_page(page_id=None):
+    if "admin" not in session:
+        return redirect(url_for("login"))
+
+    page = db.session.get(ShopPage, page_id) if page_id else None
+    if page_id and not page:
+        flash("Page not found.", "error")
+        return redirect(url_for("list_products"))
+
+    if request.method != "POST":
+        data = _shop_page_view_data(page) if page else {
+            "title": "", "intro": "", "steps": [{"title": "", "detail": ""}], "link_url": "",
+            "button_text": "Continuer", "collect_info": False, "amounts": "", "active": True, "photo_url": None}
+        return render_template("shop_page_form.html", page=page, data=data, max_steps=SHOP_PAGE_MAX_STEPS)
+
+    data, errors = _shop_page_from_form()
+    if errors:
+        for error in errors:
+            flash(error, "error")
+        data["photo_url"] = _shop_page_view_data(page)["photo_url"] if page else None
+        return render_template("shop_page_form.html", page=page, data=data, max_steps=SHOP_PAGE_MAX_STEPS), 400
+
+    is_update = page is not None
+    if not page:
+        admin = Admin.query.filter_by(email=session.get("admin")).first()
+        page = ShopPage(created_by=admin.id if admin else None)
+        db.session.add(page)
+    for key in ("title", "link_url", "button_text", "collect_info", "active"):
+        setattr(page, key, data[key])
+    page.intro = data["intro"] or None
+    page.amounts = data["amounts"] or None
+    page.steps = json.dumps(data["steps"], ensure_ascii=False) if data["steps"] else None
+
+    # A new upload wins; otherwise the hidden field names the current photo (keep it), one
+    # picked from the photo search (copy it), or nothing (removed).
+    photo_file = request.files.get("photo")
+    selected = secure_filename(request.form.get("photo_selected", ""))
+    product_images = os.path.join("static", "uploads", "product_images")
+    try:
+        if photo_file and photo_file.filename:
+            page.photo_filename = _save_optimized_image(photo_file.stream, product_images, prefix="page", max_size=(1600, 900))
+        elif not selected:
+            page.photo_filename = None
+        elif selected != page.photo_filename:
+            with open(os.path.join("static", "uploads", "activity_images", selected), "rb") as source:
+                page.photo_filename = _save_optimized_image(source, product_images, prefix="page", max_size=(1600, 900))
+    except Exception as e:
+        app.logger.error(f"Shop page photo failed: {e}")
+        flash("The page was saved, but the photo could not be read. Try another one.", "warning")
+
+    db.session.add(AdminActionLog(
+        admin_email=session.get("admin"),
+        action=f"{'Updated' if is_update else 'Added'} Shop Page: {page.title}"))
+    db.session.commit()
+    flash("Page saved.", "success")
+    return redirect(url_for("list_products"))
+
+
+@app.route("/admin/shop-pages/preview", methods=["POST"])
+def preview_shop_page():
+    """The public page as it would look with what is typed in the form. Nothing is saved."""
+    if "admin" not in session:
+        return Response("Authentication required", status=401)
+    data, _ = _shop_page_from_form()
+    data["title"] = data["title"] or "Titre de la page"
+    photo = request.form.get("preview_photo", "")
+    if photo.startswith(("blob:", "/static/uploads/")):
+        data["photo_url"] = photo
+    entry = None
+    show_steps = request.form.get("preview_view") == "steps"
+    if show_steps and data["collect_info"]:
+        amounts = _parse_suggested_amounts(data["amounts"]) or [100.0]
+        entry = {"name": "Marie Tremblay", "amount": amounts[min(1, len(amounts) - 1)]}
+    return _render_shop_page(data, entry=entry, show_steps=show_steps, preview=True)
+
+
+@app.route("/admin/shop-pages/<int:page_id>/delete", methods=["POST"])
+def delete_shop_page(page_id):
+    if "admin" not in session:
+        return redirect(url_for("login"))
+    page = db.session.get(ShopPage, page_id)
+    if page and page.entries:
+        flash("People have filled in this page, so it can't be deleted. Edit it and turn off "
+              "'Show in shop' to hide it.", "error")
+    elif page:
+        db.session.add(AdminActionLog(admin_email=session.get("admin"), action=f"Deleted Shop Page: {page.title}"))
+        db.session.delete(page)
+        db.session.commit()
+        flash("Page deleted.", "success")
+    return redirect(url_for("list_products"))
+
+
+@app.route("/admin/shop-pages/<int:page_id>/people")
+def shop_page_entries(page_id):
+    """Who filled in a page. Planned amounts only: none of this is income."""
+    if "admin" not in session:
+        return redirect(url_for("login"))
+    page = db.session.get(ShopPage, page_id)
+    if not page:
+        flash("Page not found.", "error")
+        return redirect(url_for("list_products"))
+
+    q = request.args.get("q", "").strip()
+    status_filter = request.args.get("status", "")
+    if status_filter not in ("planned", "received"):
+        status_filter = ""
+
+    base = ShopPageEntry.query.filter_by(page_id=page.id)
+    counts = {"planned": base.filter_by(status="planned").count(),
+              "received": base.filter_by(status="received").count()}
+    query = base
+    if q:
+        query = query.filter(db.or_(ShopPageEntry.name.ilike(f"%{q}%"), ShopPageEntry.email.ilike(f"%{q}%")))
+    if status_filter:
+        query = query.filter_by(status=status_filter)
+    pagination = query.order_by(ShopPageEntry.created_dt.desc()).paginate(
+        page=request.args.get("page", 1, type=int), per_page=20, error_out=False)
+
+    current_filters = {"page_id": page.id}
+    if q:
+        current_filters["q"] = q
+    if status_filter:
+        current_filters["status"] = status_filter
+    tabs = [
+        {"label": "Planned", "url": tab_url("shop_page_entries", current_filters, status="planned"),
+         "count": counts["planned"], "active": status_filter == "planned"},
+        {"label": "Received", "url": tab_url("shop_page_entries", current_filters, status="received"),
+         "count": counts["received"], "active": status_filter == "received", "hide_on_mobile": True},
+        {"label": "All", "url": tab_url("shop_page_entries", current_filters, status=None),
+         "count": counts["planned"] + counts["received"], "active": not status_filter},
+    ]
+
+    rows = []
+    for entry in pagination.items:
+        received = entry.status == "received"
+        label, color = ("Received", "green") if received else ("Planned", "yellow")
+        created = utc_to_local(entry.created_dt).strftime("%b %-d, %Y") if entry.created_dt else "-"
+        submit = "document.getElementById('entry-{}-form-{}').submit();"
+        rows.append({
+            "id": entry.id, "avatar_name": entry.name, "primary": entry.name, "secondary": entry.email,
+            "cells": [f"${entry.amount:,.2f}", created,
+                      f'<span class="badge bg-{color}-lt text-{color}-lt-fg">{label}</span>'],
+            "mobile_badges": [{"text": label, "variant": color},
+                              {"text": f"${entry.amount:,.2f}", "variant": "secondary"},
+                              {"text": created, "variant": "secondary"}],
+            "actions": [
+                {"label": "Mark as Planned" if received else "Mark as Received",
+                 "icon": f'<i class="ti {"ti-clock" if received else "ti-check"}"></i>',
+                 "attrs": {"onclick": submit.format("status", entry.id)}},
+                {"type": "separator"},
+                {"label": "Delete", "icon": '<i class="ti ti-trash"></i>', "attrs": {"data-variant": "destructive",
+                    "onclick": f"if(confirm('Delete this person from the list?')) {submit.format('delete', entry.id)}"}},
+            ],
+        })
+    return render_template("shop_page_entries.html", page=page, rows=rows, entries=pagination.items, tabs=tabs, q=q,
+                            status_filter=status_filter, pagination=pagination, current_filters=current_filters)
+
+
+@app.route("/admin/shop-pages/entries/<int:entry_id>/<any(status, delete):action>", methods=["POST"])
+def update_shop_page_entry(entry_id, action):
+    if "admin" not in session:
+        return redirect(url_for("login"))
+    entry = db.session.get(ShopPageEntry, entry_id)
+    if not entry:
+        flash("This person is no longer in the list.", "error")
+        return redirect(url_for("list_products"))
+
+    page_id, title = entry.page_id, entry.page.title
+    if action == "delete":
+        db.session.delete(entry)
+        log_text = f"Removed {entry.name} from Shop Page: {title}"
+    else:
+        received = entry.status != "received"
+        entry.status = "received" if received else "planned"
+        entry.received_dt = datetime.now(timezone.utc) if received else None
+        log_text = f"Shop Page {title}: {entry.name} marked {entry.status}"
+    db.session.add(AdminActionLog(admin_email=session.get("admin"), action=log_text))
+    db.session.commit()
+    flash("List updated.", "success")
+    return redirect(url_for("shop_page_entries", page_id=page_id, status=request.form.get("return_status") or None))
 
 
 @app.route("/activities")

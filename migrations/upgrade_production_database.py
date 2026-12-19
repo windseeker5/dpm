@@ -5150,6 +5150,59 @@ def task63_transactions_detail_ticket_or_donation(cursor):
 
 
 # ============================================================================
+# TASK 64: Custom Shop Pages
+# ============================================================================
+def task64_add_shop_page_tables(cursor):
+    """Add shop_page (a custom page in the shop that links to another website) and
+    shop_page_entry (the people who filled one in). New tables only: no existing table,
+    row or financial view is touched."""
+    log("📄", "TASK 64: Adding custom shop page tables", Colors.BLUE)
+
+    if check_table_exists(cursor, 'shop_page'):
+        log("⏭️ ", "  shop_page table already exists", Colors.YELLOW)
+    else:
+        cursor.execute("""
+            CREATE TABLE shop_page (
+                id INTEGER NOT NULL PRIMARY KEY,
+                title VARCHAR(150) NOT NULL,
+                intro TEXT,
+                photo_filename VARCHAR(255),
+                steps TEXT,
+                link_url VARCHAR(500) NOT NULL,
+                button_text VARCHAR(60) NOT NULL,
+                collect_info BOOLEAN NOT NULL DEFAULT 0,
+                amounts VARCHAR(100),
+                active BOOLEAN NOT NULL DEFAULT 1,
+                created_by INTEGER,
+                created_dt DATETIME,
+                FOREIGN KEY(created_by) REFERENCES admin (id)
+            )
+        """)
+        log("✅", "  Created shop_page table", Colors.GREEN)
+
+    if check_table_exists(cursor, 'shop_page_entry'):
+        log("⏭️ ", "  shop_page_entry table already exists", Colors.YELLOW)
+    else:
+        cursor.execute("""
+            CREATE TABLE shop_page_entry (
+                id INTEGER NOT NULL PRIMARY KEY,
+                page_id INTEGER NOT NULL,
+                name VARCHAR(150) NOT NULL,
+                email VARCHAR(150) NOT NULL,
+                amount FLOAT NOT NULL DEFAULT 0,
+                status VARCHAR(20) NOT NULL DEFAULT 'planned',
+                created_dt DATETIME,
+                received_dt DATETIME,
+                FOREIGN KEY(page_id) REFERENCES shop_page (id)
+            )
+        """)
+        log("✅", "  Created shop_page_entry table", Colors.GREEN)
+
+    cursor.execute("CREATE INDEX IF NOT EXISTS ix_shop_page_entry_page_id ON shop_page_entry (page_id)")
+    return True
+
+
+# ============================================================================
 # TASK 62: Add Any Column models.py Has That the Database Lacks
 # ============================================================================
 def _sqlite_default_literal(column, dialect):
@@ -5312,6 +5365,7 @@ def main():
         ("Lookup and Date-Range Indexes", task60_add_lookup_and_date_indexes),
         ("Email Copy: Quebec-French Rewrite", task61_clear_pre_quebec_rewrite_email_copy),
         ("Financial Views: Ticket or Donation", task63_transactions_detail_ticket_or_donation),
+        ("Shop: Custom Pages", task64_add_shop_page_tables),
         # After every hand-written task, so it only catches columns none of them added.
         ("Columns Missing From models.py", task62_add_columns_missing_from_models),
         # Runs last so it verifies the final schema; earlier it checked for columns
