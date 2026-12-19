@@ -1281,12 +1281,21 @@ if (announcementModal) {
       tinymce.init({
         selector: '#announcementMessage',
         height: 260, menubar: false,
-        plugins: 'lists',
-        toolbar: 'bold italic | bullist numlist | removeformat',
+        plugins: 'lists link autolink',
+        toolbar: 'bold italic | bullist numlist | link | removeformat',
+        // Emails need the full address: by default the editor shortens links to this same site.
+        convert_urls: false,
+        link_default_protocol: 'https', link_assume_external_targets: 'https',
+        link_title: false, link_target_list: false,
         license_key: 'gpl', branding: false,
       });
     }
   });
+  // Bootstrap keeps the focus inside its own dialog, which would block typing in the editor's
+  // link window (it opens outside of it).
+  document.addEventListener('focusin', function(event) {
+    if (event.target.closest('.tox-tinymce-aux')) event.stopImmediatePropagation();
+  }, true);
   announcementModal.addEventListener('hidden.bs.modal', function() {
     if (typeof tinymce !== 'undefined') {
       var ed = tinymce.get('announcementMessage');

@@ -6811,6 +6811,8 @@ def send_discord_announcement(subject, message_html, activity_name, webhook_url)
     text = re.sub(r'<em>(.*?)</em>', r'*\1*', text, flags=re.DOTALL)
     text = re.sub(r'<i>(.*?)</i>', r'*\1*', text, flags=re.DOTALL)
     text = re.sub(r'<li>(.*?)</li>', r'• \1\n', text, flags=re.DOTALL)
+    text = re.sub(r'<a [^>]*?href="([^"]*)"[^>]*>(.*?)</a>',
+                  lambda m: m[1] if m[1] == m[2] else f'[{m[2]}]({m[1]})', text, flags=re.DOTALL)
     text = re.sub(r'<[^>]+>', '', text)   # strip remaining tags
     text = html.unescape(text)            # &eacute; → é (Discord shows entities raw)
     text = text.strip()
