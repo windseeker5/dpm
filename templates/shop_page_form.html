@@ -1,0 +1,244 @@
+{% extends "base.html" %}
+{% block title %}{{ "Edit Page" if page else "Add Page" }}{% endblock %}
+
+{% block head %}
+<style>
+  .sp-editor { display: grid; grid-template-columns: minmax(0, 1fr) 377px; gap: 3rem; align-items: start; }
+  .sp-fields { display: flex; flex-direction: column; gap: 1.35rem; }
+  .sp-fields [hidden] { display: none; }
+  .sp-steps { list-style: none; counter-reset: step; margin: .5rem 0 0; padding: 0; }
+  .sp-steps li { counter-increment: step; display: grid; grid-template-columns: 1.25rem minmax(0, 1fr) 2.25rem; gap: .5rem .6rem; align-items: center;
+    padding: .85rem 0; border-top: 1px solid var(--mp-border); }
+  .sp-steps li::before { content: counter(step); font-weight: 650; font-variant-numeric: tabular-nums; }
+  .sp-steps li > :last-child { grid-column: 2; }
+  .sp-preview { position: sticky; top: 6rem; }
+  .sp-preview__head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 2rem; margin-bottom: .6rem; }
+  .sp-preview__head h2 { margin: 0; }
+  .sp-preview iframe { display: block; width: 377px; max-width: 100%; height: min(780px, calc(100vh - 11rem)); min-height: 480px;
+    border: 1px solid var(--mp-border); border-radius: 1.5rem; background: var(--mp-background); }
+  @media (max-width: 1199.98px) {
+    .sp-editor { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
+    .sp-preview { position: static; }
+    .sp-preview iframe { height: 700px; }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+{% from 'macros/input.html' import text_input %}
+{% from 'macros/textarea.html' import textarea %}
+{% from 'macros/switch.html' import switch %}
+{% from 'macros/buttons.html' import button %}
+{% from 'macros/image_picker.html' import image_picker %}
+
+{% macro step_row(title="", detail="") %}
+<li>
+  {{ text_input(id="", name="step_title", value=title, placeholder="What to do", attrs={"aria-label": "Step", "maxlength": "200"}) }}
+  {{ button("", variant="ghost", size="icon", icon="ti-trash", attrs={"aria-label": "Remove step", "data-remove-step": ""}) }}
+  {{ text_input(id="", name="step_detail", value=detail, placeholder="A short detail (optional)", attrs={"aria-label": "Step detail", "maxlength": "500"}) }}
+</li>
+{% endmacro %}
+
+<div class="page-wrapper">
+  <div class="page-header d-print-none" style="padding-top: 2rem;">
+    <div class="dashboard-container">
+      <div class="row g-2 align-items-center">
+        <div class="col"><h1 class="page-title">{{ "Edit Page" if page else "Add Page" }}</h1></div>
+        <div class="col-auto ms-auto d-none d-md-block">
+          <div class="btn-list">
+            {{ button("Cancel", variant="outline", href=url_for('list_products')) }}
+            {{ button("Save Page", type="submit", attrs={"form": "shop-page-form"}) }}
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="page-body">
+    <div class="dashboard-container sp-editor">
+      <form id="shop-page-form" method="POST" enctype="multipart/form-data" class="card mb-0">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="card-body sp-fields">
+          {{ text_input(id="title", label="Title", value=data.title, placeholder="e.g. Don avec reçu officiel",
+             attrs={"required": "required", "maxlength": "150"}) }}
+
+          {{ image_picker(id="page-photo", label="Photo", upload_name="photo", selected_name="photo_selected",
+             selected_value=page.photo_filename if page and page.photo_filename else '', image_src=data.photo_url) }}
+
+          {{ textarea(id="intro", label="Introduction", value=data.intro, rows=3,
+             placeholder="One or two sentences: what this is, and where the button goes.") }}
+
+          {{ switch(id="collect_info", label="Ask for name, email and amount", checked=data.collect_info,
+             description="You get a list of who plans to pay, so you can follow up.") }}
+
+          <div id="amounts-field"{% if not data.collect_info %} hidden{% endif %}>
+            {{ text_input(id="amounts", label="Suggested amounts ($)", value=data.amounts, placeholder="25, 100, 200, 500",
+               description="Separated by commas. People can always enter another amount.", attrs={"maxlength": "100"}) }}
+          </div>
+
+          <div>
+            <span class="mp-label">Steps (optional)</span>
+            <p class="mp-field__description mb-0">Tell people what to do once they arrive on the other website.</p>
+            <ol class="sp-steps" id="steps">{% for step in data.steps %}{{ step_row(step.title, step.detail) }}{% endfor %}</ol>
+            <template id="step-template">{{ step_row() }}</template>
+            {{ button("Add Step", variant="outline", icon="ti-plus", id="add-step", attrs={"class": "mt-2"}) }}
+          </div>
+
+          {{ text_input(id="link_url", label="Link", value=data.link_url, placeholder="https://",
+             description="The other website the button opens.", attrs={"required": "required", "maxlength": "500", "inputmode": "url", "autocomplete": "off"}) }}
+
+          {{ text_input(id="button_text", label="Button text", value=data.button_text, attrs={"maxlength": "60"}) }}
+
+          {{ switch(id="active", label="Show in shop", checked=data.active) }}
+        </div>
+        <div class="card-footer d-flex justify-content-end gap-2">
+          {{ button("Cancel", variant="outline", href=url_for('list_products')) }}
+          {{ button("Save Page", type="submit") }}
+        </div>
+      </form>
+
+      <aside class="sp-preview" aria-label="Live preview">
+        <div class="sp-preview__head">
+          <h2 class="h4">Live preview</h2>
+          <div class="btn-list" id="preview-views"{% if not data.collect_info %} hidden{% endif %}>
+            {{ button("First screen", variant="secondary", size="sm", attrs={"data-view": "form", "aria-pressed": "true"}) }}
+            {{ button("Steps", variant="ghost", size="sm", attrs={"data-view": "steps", "aria-pressed": "false"}) }}
+          </div>
+        </div>
+        <iframe id="preview" title="Page preview"></iframe>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<div class="modal modal-blur fade" id="cropModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">Adjust Photo</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body p-0">
+        <div style="max-height: 60vh; overflow: hidden;"><img id="cropImage" src="" alt="Crop preview" style="display: block; max-width: 100%; max-height: 60vh;"></div>
+      </div>
+      <div class="modal-footer">
+        {{ button("Cancel", variant="outline", attrs={"data-bs-dismiss": "modal"}) }}
+        {{ button("Use Photo", id="cropConfirmBtn") }}
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal modal-blur fade" id="unsplashModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">Select a Photo</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div id="unsplashImages" class="row g-3"></div>
+        <div class="d-flex justify-content-between pt-3">
+          {{ button("Previous", variant="outline", id="prevPageBtn") }}
+          {{ button("Next", variant="outline", id="nextPageBtn") }}
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var form = document.getElementById('shop-page-form');
+  var steps = document.getElementById('steps');
+  var addStep = document.getElementById('add-step');
+  var collect = document.getElementById('collect_info');
+  var views = document.getElementById('preview-views');
+  var frame = document.getElementById('preview');
+  var view = 'form', timer = null, latest = 0;
+
+  /* The server renders the real public page with what is typed here; nothing is saved. */
+  function refresh() {
+    var request = ++latest;
+    var data = new FormData(form);
+    data.delete('photo');
+    var photo = document.querySelector('#page-photo-preview img');
+    data.append('preview_photo', photo ? photo.getAttribute('src') : '');
+    data.append('preview_view', view);
+    fetch({{ url_for('preview_shop_page')|tojson }}, {method: 'POST', body: data})
+      .then(function (response) { if (!response.ok) throw new Error(response.status); return response.text(); })
+      .then(function (html) {
+        if (request !== latest) return;
+        var top = frame.contentWindow ? frame.contentWindow.scrollY : 0;
+        frame.onload = function () {
+          var page = frame.contentDocument;
+          frame.contentWindow.scrollTo(0, top);
+          /* The preview can be clicked through: Continuer shows the steps, the last button opens
+             the real website. Nothing is sent, and the store's own links stay put. */
+          page.addEventListener('submit', function (event) { event.preventDefault(); setView('steps'); });
+          page.addEventListener('click', function (event) {
+            var link = event.target.closest('a');
+            if (link && link.target !== '_blank') event.preventDefault();
+          });
+        };
+        frame.srcdoc = html;
+      })
+      .catch(function () { /* Keep the last good preview. */ });
+  }
+  function refreshSoon() { clearTimeout(timer); timer = setTimeout(refresh, 350); }
+
+  function setView(next) {
+    view = next;
+    views.querySelectorAll('[data-view]').forEach(function (tab) {
+      var on = tab.dataset.view === view;
+      tab.dataset.variant = on ? 'secondary' : 'ghost';
+      tab.setAttribute('aria-pressed', on);
+    });
+    if (frame.contentWindow) frame.contentWindow.scrollTo(0, 0);
+    refresh();
+  }
+  views.addEventListener('click', function (event) {
+    var tab = event.target.closest('[data-view]');
+    if (tab) setView(tab.dataset.view);
+  });
+
+  collect.addEventListener('change', function () {
+    document.getElementById('amounts-field').hidden = !collect.checked;
+    views.hidden = !collect.checked;
+    setView('form');
+  });
+
+  function syncAddStep() { addStep.hidden = steps.children.length >= {{ max_steps }}; }
+  addStep.addEventListener('click', function () {
+    steps.appendChild(document.getElementById('step-template').content.cloneNode(true));
+    steps.lastElementChild.querySelector('input').focus();
+    syncAddStep();
+  });
+  steps.addEventListener('click', function (event) {
+    var remove = event.target.closest('[data-remove-step]');
+    if (!remove) return;
+    remove.closest('li').remove();
+    syncAddStep();
+    refreshSoon();
+  });
+
+  form.addEventListener('input', refreshSoon);
+
+  initPhotoNormalizer({
+    wrapperId: 'page-photo-preview', uploadInputId: 'page-photo-upload',
+    cropModalId: 'cropModal', cropImageId: 'cropImage', confirmBtnId: 'cropConfirmBtn',
+    optionsPanelId: 'page-photo-options', hiddenInputId: 'page-photo-selected',
+    sourceToggleId: 'page-photo-source', searchPanelId: 'page-photo-search-panel', uploadPanelId: 'page-photo-upload-panel',
+    searchInputId: 'page-photo-search', searchBtnId: 'page-photo-search-button',
+    unsplashModalId: 'unsplashModal', unsplashImagesId: 'unsplashImages', prevPageBtnId: 'prevPageBtn', nextPageBtnId: 'nextPageBtn',
+    aspectRatio: 16 / 9, maxWidth: 1600, maxHeight: 900, placeholderLabel: 'Add photo',
+    src: {{ data.photo_url|tojson }}, onConfirm: refreshSoon, onDelete: refreshSoon
+  });
+
+  syncAddStep();
+  refresh();
+})();
+</script>
+{% endblock %}

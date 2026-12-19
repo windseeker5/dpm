@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}{{ page.title }}{% endblock %}
+
+{% block content %}
+{% from 'macros/data_table.html' import table_toolbar, table_desktop, table_mobile, table_empty_state, preserve_filters %}
+{% from 'macros/pagination.html' import pagination_desktop, pagination_mobile %}
+{% from 'macros/buttons.html' import button %}
+{% set base_path = url_for('shop_page_entries', page_id=page.id) %}
+
+<div class="page-wrapper">
+  <div class="page-header d-print-none" style="padding-top: 2rem;">
+    <div class="dashboard-container">
+      <div class="row g-2 align-items-center">
+        <div class="col">
+          <h1 class="page-title">{{ page.title }}</h1>
+          <div class="text-muted mt-1">People who filled in this page. These amounts are not in the financial report.</div>
+        </div>
+        <div class="col-auto ms-auto d-print-none">
+          {{ button("Edit Page", variant="outline", href=url_for('edit_shop_page', page_id=page.id)) }}
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="page-body">
+    <div class="dashboard-container">
+      <div class="card mp-data-table">
+        <div class="card-header">
+          <form method="get" action="{{ base_path }}" style="display: contents;">
+            {{ preserve_filters(current_filters, exclude=['q', 'page_id']) }}
+            {{ table_toolbar(id="entries-toolbar", tabs=tabs, search_value=q, search_placeholder="Search people…", total=pagination.total) }}
+          </form>
+        </div>
+
+        {% if not rows %}
+          {% if q or status_filter %}
+            {{ table_empty_state(icon="ti-search", title="Nobody here", description="Nobody matches this search or tab.",
+               action_label="Show everyone", action_url=base_path) }}
+          {% else %}
+            {{ table_empty_state(icon="ti-users", title="Nobody yet",
+               description="People appear here once they fill in the page in your shop.") }}
+          {% endif %}
+        {% else %}
+          <div class="d-none d-md-block">
+            {{ table_desktop(id="entries-table", columns=[{"label": "Amount"}, {"label": "Date"}, {"label": "Status", "class": "text-center"}], rows=rows) }}
+            {{ pagination_desktop(page=pagination.page, pages=pagination.pages, per_page=pagination.per_page,
+               total=pagination.total, items_count=rows|length, base_path=base_path, filters=current_filters) }}
+          </div>
+          <div class="d-md-none">
+            {{ table_mobile(id="entries-table-mobile", rows=rows) }}
+            {{ pagination_mobile(page=pagination.page, pages=pagination.pages, per_page=pagination.per_page,
+               total=pagination.total, items_count=rows|length, base_path=base_path, filters=current_filters) }}
+          </div>
+          {% for entry in entries %}{% for action in ['status', 'delete'] %}
+          <form id="entry-{{ action }}-form-{{ entry.id }}" method="POST" class="d-none"
+                action="{{ url_for('update_shop_page_entry', entry_id=entry.id, action=action) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="return_status" value="{{ status_filter }}">
+          </form>
+          {% endfor %}{% endfor %}
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/mp-table-toolbar.js') }}?v=1.0"></script>
+{% endblock %}

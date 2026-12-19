@@ -6,6 +6,7 @@
 {% from 'macros/textarea.html' import textarea %}
 {% from 'macros/checkbox.html' import checkbox %}
 {% from 'macros/buttons.html' import button %}
+{% from 'macros/action_menu.html' import action_menu %}
 {% from 'macros/data_table.html' import table_toolbar, table_desktop, table_mobile, table_empty_state, preserve_filters %}
 {% from 'macros/pagination.html' import pagination_desktop, pagination_mobile %}
 
@@ -17,10 +18,22 @@
           <h1 class="page-title">Products</h1>
         </div>
         <div class="col-auto ms-auto d-print-none">
-          <div class="btn-list">
+          {# Phone: one Actions menu keeps the title and button on a single line. #}
+          <div class="d-md-none">
+            {% set menu_items = [
+              {"label": "Add Product", "icon": '<i class="ti ti-plus"></i>', "attrs": {"data-bs-toggle": "modal", "data-bs-target": "#productModal"}},
+              {"label": "Add Page", "icon": '<i class="ti ti-plus"></i>', "url": url_for('edit_shop_page')},
+            ] %}
+            {% if shop_enabled %}
+              {% set _ = menu_items.append({"label": "View MyShop", "icon": '<i class="ti ti-arrow-up-right"></i>', "url": shop_url, "attrs": {"target": "_blank", "rel": "noopener"}}) %}
+            {% endif %}
+            {{ action_menu(id="products-header-actions", items=menu_items, label="Actions", icon_only=False) }}
+          </div>
+          <div class="btn-list d-none d-md-flex">
             {% if shop_enabled %}
             {{ button("View MyShop", variant="outline", href=shop_url, icon="ti-arrow-up-right", attrs={"target": "_blank", "rel": "noopener"}) }}
             {% endif %}
+            {{ button("Add Page", variant="outline", icon="ti-plus", href=url_for('edit_shop_page')) }}
             {{ button("Add Product", icon="ti-plus", attrs={"data-bs-toggle": "modal", "data-bs-target": "#productModal"}) }}
           </div>
         </div>
@@ -67,6 +80,22 @@
           {% endfor %}
         {% endif %}
       </div>
+
+      {% if page_rows %}
+      <h2 class="mt-4 mb-1">Pages</h2>
+      <p class="text-muted mb-3">Pages in your shop that send people to another website.</p>
+      <div class="card mp-data-table">
+        <div class="d-none d-md-block">
+          {{ table_desktop(id="pages-table", columns=[{"label": "Filled in by"}, {"label": "Status", "class": "text-center"}], rows=page_rows) }}
+        </div>
+        <div class="d-md-none">{{ table_mobile(id="pages-table-mobile", rows=page_rows) }}</div>
+      </div>
+      {% for row in page_rows %}
+      <form id="delete-page-form-{{ row.page_id }}" method="POST" action="{{ url_for('delete_shop_page', page_id=row.page_id) }}" class="d-none">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      </form>
+      {% endfor %}
+      {% endif %}
     </div>
   </div>
 </div>

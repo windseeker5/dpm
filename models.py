@@ -207,6 +207,45 @@ class Product(db.Model):
     created_dt = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
 
+class ShopPage(db.Model):
+    """A custom page in the public shop: photo, intro, numbered steps and one button to
+    another website (an official donation form, a partner's registration, a waiver…).
+    Never sold, never in the cart, never in the financial views."""
+    __tablename__ = "shop_page"
+
+    id = db.Column(db.Integer, primary_key=True)
+    title = db.Column(db.String(150), nullable=False)
+    intro = db.Column(db.Text, nullable=True)
+    photo_filename = db.Column(db.String(255), nullable=True)
+    steps = db.Column(db.Text, nullable=True)  # JSON list of {"title", "detail"}
+    link_url = db.Column(db.String(500), nullable=False)
+    button_text = db.Column(db.String(60), nullable=False)
+    # When on, the visitor leaves a name, email and amount before seeing the steps.
+    collect_info = db.Column(db.Boolean, default=False, nullable=False, server_default="0")
+    amounts = db.Column(db.String(100), nullable=True)  # Suggested amounts, e.g. "25, 100, 200"
+    active = db.Column(db.Boolean, default=True, nullable=False, server_default="1")
+    created_by = db.Column(db.Integer, db.ForeignKey("admin.id"), nullable=True)
+    created_dt = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    entries = db.relationship("ShopPageEntry", backref="page")
+
+
+class ShopPageEntry(db.Model):
+    """Someone who filled in a ShopPage. `amount` is what they PLAN to pay on the other
+    website: minipass never sees that money, so it must stay out of the financial views."""
+    __tablename__ = "shop_page_entry"
+
+    id = db.Column(db.Integer, primary_key=True)
+    page_id = db.Column(db.Integer, db.ForeignKey("shop_page.id"), nullable=False, index=True)
+    name = db.Column(db.String(150), nullable=False)
+    email = db.Column(db.String(150), nullable=False)
+    amount = db.Column(db.Float, nullable=False, default=0.0, server_default="0")
+    status = db.Column(db.String(20), nullable=False, default="planned", server_default="planned")
+    # Values: "planned", "received" (set by the admin once the other website confirms it)
+    created_dt = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    received_dt = db.Column(db.DateTime, nullable=True)
+
+
 class CartOrder(db.Model):
     """The parent record for a shop checkout: one buyer, one payment, one or more line
     items (Order rows for products and/or Signup rows for activity passports). Every

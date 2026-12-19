@@ -101,7 +101,7 @@
 {% endmacro %}
 
 {% block content %}
-{% if activities or products %}
+{% if activities or products or pages %}
 <h1 class="visually-hidden">Boutique {{ (settings.get('ORG_NAME') if settings else None) or ORG_NAME }}</h1>
 {% endif %}
 {% if activities %}
@@ -153,11 +153,12 @@
 {% endif %}
 {% endif %}
 
-{% if products %}
+{% if products or pages %}
 <section class="mp-shop-section">
   <div class="mp-shop-section__head">
     <h2>Produits</h2>
-    <span class="mp-shop-section__count">{{ products|length }} {{ 'produit' if products|length == 1 else 'produits' }}</span>
+    {% set shelf = products|length + pages|length %}
+    <span class="mp-shop-section__count">{{ shelf }} {{ 'article' if pages else 'produit' }}{{ '' if shelf == 1 else 's' }}</span>
   </div>
   <div class="mp-shop-grid">
     {% for product in products %}
@@ -173,11 +174,24 @@
       </div>
     </a>
     {% endfor %}
+    {% for page in pages %}
+    <a href="{{ url_for('shop_page', page_id=page.id) }}" class="mp-shop-card">
+      {% if page.photo_filename %}
+      <img src="{{ url_for('static', filename='uploads/product_images/' + page.photo_filename) }}" class="mp-shop-media" alt="" loading="lazy" decoding="async">
+      {% else %}
+      <div class="mp-shop-media mp-shop-media-empty" aria-hidden="true"><i class="ti ti-photo"></i></div>
+      {% endif %}
+      <div class="mp-shop-card__body">
+        <h3 class="mp-shop-card__title">{{ page.title }}</h3>
+        <span class="mp-shop-card__meta">{{ "Voir les étapes" if page.steps else "En savoir plus" }}</span>
+      </div>
+    </a>
+    {% endfor %}
   </div>
 </section>
 {% endif %}
 
-{% if not activities and not products %}
+{% if not activities and not products and not pages %}
 <div class="mp-shop-empty">
   {{ status_mark("ti-shopping-bag", class_="mb-3") }}
   <h1>La boutique ouvre bientôt</h1>
