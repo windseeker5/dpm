@@ -1,8 +1,37 @@
-# Minipass Product Reference
+# minipass Product Reference
+
+<!-- impeccable:product-schema 1 -->
+
+## Platform
+
+web
 
 **What it is:** A SaaS platform for organizations that run activities: sports leagues, fitness classes, coaching, tournaments, and small-business loyalty programs.
 
 **Status:** Production — 2 live customers (LHGI, Hockey Coach). One container per customer, single-tenant SQLite.
+
+## Users
+
+The organizer: the person who runs the activity themselves, often a volunteer, often on a phone at the event. Their attendees and buyers use the public pages (shop, signup, passport) and the emails.
+
+## Positioning
+
+Interac transfers are matched automatically to the right person, and the digital passport goes out by itself.
+
+## Operating Context
+
+- Before an activity: create it, share one link, let signups and payments come in.
+- On game day, usually on a phone: see who is coming, check people in, mark someone paid.
+- minipass serves any kind of activity, so say "attendee", never "player".
+- Admin screens are in English. Public pages and emails are in French ("vous"), and a passport is always a "passeport".
+
+## Product Principles
+
+- **Lean first.** Show only what helps the task. Remove anything said twice.
+
+## Evidence on Hand
+
+Real activities and bookings live in each customer's own database and are private: use made-up people in mockups and docs. No testimonials or published case studies are recorded here; do not invent any.
 
 ## Core value proposition
 
@@ -42,7 +71,7 @@
 - Sessions off = existing behavior is unchanged.
 
 ### 5. Email Communication
-- 7 transactional email templates, redesigned August 2026.
+- 11 transactional email templates, four of them for booked sessions.
 - Per-activity customization: subject, title, message, hero image, org logo, QR toggle.
 - See `docs/EMAIL.md` for the design system and sending rules.
 
@@ -113,4 +142,4 @@ The Book Session feature's models are `ActivitySlot` and `SlotBooking` — there
 
 ## UI direction
 
-Minipass keeps its Flask/Jinja/Tabler foundation. Selected pages are improved individually with the UI/UX skills rather than through a framework-wide migration. See `docs/DESIGN.md`.
+minipass keeps its Flask/Jinja/Tabler foundation. Selected pages are improved individually with the UI/UX skills rather than through a framework-wide migration. See `docs/DESIGN.md`.

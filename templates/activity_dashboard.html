@@ -340,6 +340,10 @@ div.dropdown-divider {
       </div>
       {% endif %}
 
+      {% if activity.uses_scheduling %}
+      {% include 'partials/activity_sessions.html' %}
+      {% endif %}
+
       <h2 class="mt-4 mb-3">Activity Passport</h2>
 
     <!-- Archived activity: bulk-close callout -->

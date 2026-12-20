@@ -30,6 +30,8 @@ stripe.api_key = os.getenv('STRIPE_SECRET_KEY', '')
 # 📁 API Blueprints
 from api.backup import BACKUP_DIR, migrate_legacy_backups
 from api.geocode import geocode_api
+from api.sessions import (sessions_bp, save_new_session, cancel_session, notify_cancelled,
+                          session_choices)
 
 
 # 🌐 Flask Core
@@ -159,6 +161,7 @@ def block_legacy_backup_urls():
 
 # 📁 Register API blueprints
 app.register_blueprint(geocode_api)
+app.register_blueprint(sessions_bp)
 
 @app.errorhandler(413)
 def request_entity_too_large(error):
@@ -1014,6 +1017,12 @@ def init_scheduler(app):
                 from utils import expire_stale_slot_holds
                 scheduler.add_job(func=lambda: expire_stale_slot_holds(app),
                                   trigger="interval", minutes=10, id="slot_hold_expiry")
+
+                # "C'est demain" emails. Runs often, sends once per booking, mornings only:
+                # the time window and the already-sent check live in send_session_reminders().
+                from utils import send_session_reminders
+                scheduler.add_job(func=lambda: send_session_reminders(app),
+                                  trigger="interval", minutes=10, id="session_reminders")
 
                 # Start the scheduler
                 scheduler.start()
@@ -2643,10 +2652,17 @@ def _parse_and_sync_slots(activity, form):
     Sessions dropped from the form are CANCELLED, never deleted — a session with bookings
     must not vanish. Cancelling releases every seat and refunds the credits.
 
-    Returns (created, updated, cancelled, errors).
+    The place of an existing session is not in this form (it is edited from the Sessions list),
+    so it is left alone here.
+
+    Returns (created, updated, released, errors); pass `released` to notify_cancelled() after
+    committing, so the players of cancelled sessions get their email.
     """
+    from api.sessions import unpaid_hold_hours
     from models import ActivitySlot
-    from utils import release_slot_booking, format_slot_label
+    from utils import format_slot_label
+
+    activity.unpaid_hold_hours = unpaid_hold_hours(form)
 
     slots_data = {}
     for key, value in form.items():
@@ -2660,7 +2676,9 @@ def _parse_and_sync_slots(activity, form):
     existing = {s.id: s for s in ActivitySlot.query.filter_by(
         activity_id=activity.id, status='active').all()}
 
-    created = updated = cancelled = 0
+    created = updated = 0
+    released = []
+    new_sessions = []
     errors = []
     seen_ids = set()
 
@@ -2704,27 +2722,25 @@ def _parse_and_sync_slots(activity, form):
                 else:
                     slot.capacity = capacity
                     updated += 1
-        else:
-            db.session.add(ActivitySlot(
-                activity_id=activity.id,
-                starts_at=starts_at,
-                capacity=capacity,
-                seats_taken=0,
-                status='active',
-            ))
-            created += 1
+        elif existing_id is None:       # else cancelled elsewhere since this page was opened
+            new_sessions.append((starts_at, capacity, data.get('location'), data.get('court')))
 
-    # Anything removed from the form gets cancelled, with seats freed and credits refunded.
+    # Anything removed from the form gets cancelled, with seats freed and credits refunded. Only
+    # sessions the page showed: one added elsewhere since it was opened was never removed.
+    known_ids = {int(i) for i in (form.get('known_session_ids') or '').split(',') if i.isdigit()}
     for slot_id, slot in existing.items():
-        if slot_id in seen_ids:
-            continue
-        for booking in list(slot.bookings):
-            if booking.status in ('held', 'confirmed'):
-                release_slot_booking(booking.id, 'slot_cancelled', refund_credit=True)
-        slot.status = 'cancelled'
-        cancelled += 1
+        if slot_id in known_ids and slot_id not in seen_ids:
+            released += cancel_session(slot)
+    db.session.flush()
 
-    return created, updated, cancelled, errors
+    # New ones last, so a session removed and added again in one save ends up there once.
+    for starts_at, capacity, location, court in new_sessions:
+        if save_new_session(activity, starts_at, capacity, location, court):
+            created += 1
+        else:
+            errors.append(f"{format_local_datetime_label(starts_at)}: this session already exists.")
+
+    return created, updated, released, errors
 
 
 @app.route("/create-activity", methods=["GET", "POST"])
@@ -3195,21 +3211,15 @@ def edit_activity(activity_id):
         # Session scheduling: sync slots. Runs even when scheduling was just turned OFF, so
         # that leftover sessions get cancelled (and their seats/credits released) rather
         # than lingering invisibly.
-        slots_created = slots_updated = slots_cancelled = 0
+        released_bookings = []
         if activity.uses_scheduling:
-            slots_created, slots_updated, slots_cancelled, slot_errors = \
-                _parse_and_sync_slots(activity, request.form)
+            _, _, released_bookings, slot_errors = _parse_and_sync_slots(activity, request.form)
             for err in slot_errors:
                 flash(err, "warning")
         else:
             from models import ActivitySlot as _ActivitySlot
-            from utils import release_slot_booking as _release
             for slot in _ActivitySlot.query.filter_by(activity_id=activity.id, status='active').all():
-                for booking in list(slot.bookings):
-                    if booking.status in ('held', 'confirmed'):
-                        _release(booking.id, 'scheduling_disabled', refund_credit=True)
-                slot.status = 'cancelled'
-                slots_cancelled += 1
+                released_bookings += cancel_session(slot, 'scheduling_disabled')
 
         # Handle passport inheritance links (view/act on other activities' passports -
         # no data is copied, see ActivityPassportInheritance). Simple replace: remove all
@@ -3250,11 +3260,13 @@ def edit_activity(activity_id):
                 else:
                     activity.status = old_status  # Revert status; save all other form changes
                     db.session.commit()
+                    notify_cancelled(released_bookings)
                     return redirect(url_for("confirm_archive_activity",
                                             activity_id=activity_id,
                                             next="edit_activity"))
 
         db.session.commit()
+        notify_cancelled(released_bookings)
 
         from models import AdminActionLog
         db.session.add(AdminActionLog(
@@ -3507,6 +3519,8 @@ def signup(activity_id):
             return redirect(url_for("signup", activity_id=activity_id))
 
         db.session.commit()
+        from utils import notify_session_admin
+        notify_session_admin(app, [slot_id_raw], "full")
 
         if payment_method == "stripe":
             # Redirect to Stripe Checkout for credit card payment
@@ -3768,7 +3782,7 @@ def shop_activity(activity_id):
     to the cart — capacity and the actual slot hold are only checked at /shop/checkout,
     same timing as the standalone signup flow (a slot is held at signup-creation, not
     before), so an abandoned cart never leaves a phantom hold behind."""
-    from utils import get_setting, get_remaining_capacity, get_available_slots
+    from utils import get_setting, get_remaining_capacity, get_slot_cancel_hours
 
     if get_setting("SHOP_ENABLED", "False") != "True":
         return render_template("shop_unavailable.html"), 404
@@ -3790,13 +3804,11 @@ def shop_activity(activity_id):
     else:
         is_sold_out = remaining_capacity is not None and remaining_capacity <= 0
 
-    available_slots = []
-    if activity.uses_scheduling:
-        available_slots = get_available_slots(activity.id)
+    session_options = session_choices(activity.id) if activity.uses_scheduling else []
 
     if request.method == "POST":
         passport_type_id = request.form.get("passport_type_id") or None
-        slot_id = request.form.get("slot_id") or None
+        slot_id = request.form.get("slot_id", type=int)     # "" means "Décider plus tard"
         try:
             requested_sessions = max(1, int(request.form.get("requested_sessions", 1)))
         except (TypeError, ValueError):
@@ -3813,7 +3825,7 @@ def shop_activity(activity_id):
             "activity_id": activity.id,
             "passport_type_id": int(passport_type_id) if passport_type_id else None,
             "sessions": requested_sessions,
-            "slot_id": int(slot_id) if slot_id else None,
+            "slot_id": slot_id,
         })
         _save_shop_cart(cart)
 
@@ -3849,7 +3861,7 @@ def shop_activity(activity_id):
     passport_type_raw_prices = {str(pt.id): float(pt.price_per_user) for pt in passport_types}
     default_unit_price = (
         passport_type_raw_prices.get(default_option["value"])
-        if default_option else float(activity.price_per_user)
+        if default_option else 0.0      # no passport type: a free signup
     )
 
     return render_template("shop_activity.html", activity=activity, settings=settings,
@@ -3860,8 +3872,8 @@ def shop_activity(activity_id):
                             default_passport_type_value=default_option["value"] if default_option else None,
                             display_location=_short_location(activity),
                             remaining_capacity=remaining_capacity, max_qty_by_type=max_qty_by_type,
-                            is_sold_out=is_sold_out, available_slots=available_slots,
-                            format_slot_label=format_slot_label, cart_count=_shop_cart_item_count())
+                            is_sold_out=is_sold_out, session_options=session_options,
+                            cancel_hours=get_slot_cancel_hours(), cart_count=_shop_cart_item_count())
 
 
 # ---------------------------------------------------------------------------
@@ -4092,6 +4104,8 @@ def shop_checkout():
 
         cart_order.total_amount = round(running_total, 2)
         db.session.commit()
+        from utils import notify_session_admin
+        notify_session_admin(app, [line.get("slot_id") for line in _get_shop_cart()], "full")
 
         if payment_method == "stripe":
             try:
@@ -7319,7 +7333,8 @@ def forgot_password():
             admin.reset_token_expiry = expiry
             db.session.commit()
 
-            reset_url = url_for("reset_password", token=token, _external=True)
+            # From SITE_URL, like every other emailed link.
+            reset_url = f"{_public_base_url()}{url_for('reset_password', token=token)}"
             from utils import send_email
             try:
                 send_email(
@@ -7482,13 +7497,13 @@ def show_pass(pass_code):
     can_check_in = False
     if hockey_pass.activity and hockey_pass.activity.uses_scheduling:
         from models import SlotBooking
-        from utils import get_available_slots, has_booking_today
+        from utils import get_available_slots, has_booking_today, local_now, slot_cancel_deadline
 
         # Offer the admin "Check In" action even at 0 credits when a session is booked
         # today — that person already paid for it at booking time.
         can_check_in = has_booking_today(hockey_pass)
 
-        now_local = datetime.now()
+        now_local = local_now()
         my_bookings = SlotBooking.query.filter(
             SlotBooking.passport_id == hockey_pass.id,
             SlotBooking.status.in_(("held", "confirmed")),
@@ -7496,11 +7511,14 @@ def show_pass(pass_code):
         my_bookings.sort(key=lambda b: b.slot.starts_at if b.slot else now_local)
         for b in my_bookings:
             b.is_past = bool(b.slot and b.slot.starts_at < now_local)
+            # Too late to get the présence back; the cancel dialog says so before they confirm.
+            b.is_late_cancel = bool(b.slot and slot_cancel_deadline(b.slot) < now_local)
 
-        booked_slot_ids = {b.slot_id for b in my_bookings}
+        # Hide sessions already booked, and the other court at the same time.
+        booked_times = {b.slot.starts_at for b in my_bookings if b.slot}
         bookable_slots = [s for s in get_available_slots(hockey_pass.activity_id,
                                                         include_full=False)
-                          if s.id not in booked_slot_ids]
+                          if s.starts_at not in booked_times]
 
     return render_template(
         "pass.html",
@@ -7524,8 +7542,8 @@ def book_slot_from_pass(pass_code):
     unguessable and only the owner has it), which is why this app needs no customer
     accounts. CSRF still applies — the form carries a token.
     """
-    from models import Passport, ActivitySlot, SlotBooking
-    from utils import claim_slot_seat
+    from models import Passport, ActivitySlot
+    from utils import book_session_for_passport, notify_session_admin, notify_session_event
 
     passport = Passport.query.filter_by(pass_code=pass_code).first()
     if not passport:
@@ -7550,47 +7568,20 @@ def book_slot_from_pass(pass_code):
         flash("Veuillez choisir une séance.", "error")
         return redirect(url_for("show_pass", pass_code=pass_code))
 
-    # starts_at is naive LOCAL wall-clock — compare against naive local now.
-    if slot.starts_at < datetime.now():
-        flash("Cette séance est déjà passée.", "error")
+    booking, problem = book_session_for_passport(slot, passport)
+    if problem:
+        flash({
+            "past": "Cette séance est déjà passée.",
+            "already_booked": "Vous êtes déjà inscrit à cette séance.",
+            "same_time": "Vous avez déjà une séance à la même heure.",
+            "full": "Cette séance vient d'être complète. Veuillez en choisir une autre.",
+            "no_credit": "Vous n'avez plus de crédits disponibles.",
+        }[problem], "warning" if problem in ("already_booked", "same_time") else "error")
         return redirect(url_for("show_pass", pass_code=pass_code))
 
-    # Already booked into this session? The partial unique index would reject it anyway.
-    existing = SlotBooking.query.filter(
-        SlotBooking.passport_id == passport.id,
-        SlotBooking.slot_id == slot.id,
-        SlotBooking.status.in_(("held", "confirmed")),
-    ).first()
-    if existing:
-        flash("Vous êtes déjà inscrit à cette séance.", "warning")
-        return redirect(url_for("show_pass", pass_code=pass_code))
-
-    if not claim_slot_seat(slot.id):
-        db.session.rollback()
-        flash("Cette séance vient d'être complète. Veuillez en choisir une autre.", "error")
-        return redirect(url_for("show_pass", pass_code=pass_code))
-
-    # Credit is consumed at booking time (industry standard) — cancelling gives it back.
-    rc = db.session.execute(text(
-        "UPDATE passport SET uses_remaining = uses_remaining - 1 "
-        "WHERE id = :pid AND uses_remaining > 0"
-    ), {"pid": passport.id}).rowcount
-
-    if rc != 1:
-        db.session.rollback()
-        flash("Vous n'avez plus de crédits disponibles.", "error")
-        return redirect(url_for("show_pass", pass_code=pass_code))
-
-    db.session.add(SlotBooking(
-        slot_id=slot.id,
-        activity_id=activity.id,
-        user_id=passport.user_id,
-        passport_id=passport.id,
-        status="confirmed",
-        credit_consumed=True,
-        confirmed_dt=datetime.now(timezone.utc).replace(tzinfo=None),
-    ))
-    db.session.commit()
+    # Already committed, which matters: the email worker reads the booking from the database.
+    notify_session_event(app, "sessionBooked", [booking.id])
+    notify_session_admin(app, [slot.id], "full")
 
     flash(f"Séance réservée: {format_slot_label(slot)}", "success")
     return redirect(url_for("show_pass", pass_code=pass_code))
@@ -7600,7 +7591,7 @@ def book_slot_from_pass(pass_code):
 def cancel_slot_booking(pass_code, booking_id):
     """Cancel one of this passport's bookings, freeing the seat and refunding the credit."""
     from models import Passport, SlotBooking
-    from utils import release_slot_booking
+    from utils import local_now, release_slot_booking
 
     passport = Passport.query.filter_by(pass_code=pass_code).first()
     if not passport:
@@ -7613,7 +7604,7 @@ def cancel_slot_booking(pass_code, booking_id):
         flash("Réservation introuvable.", "error")
         return redirect(url_for("show_pass", pass_code=pass_code))
 
-    if booking.slot and booking.slot.starts_at < datetime.now():
+    if booking.slot and booking.slot.starts_at < local_now():
         flash("Cette séance est déjà passée et ne peut pas être annulée.", "error")
         return redirect(url_for("show_pass", pass_code=pass_code))
 
@@ -7623,13 +7614,48 @@ def cancel_slot_booking(pass_code, booking_id):
         flash("Votre présence a déjà été enregistrée pour cette séance.", "error")
         return redirect(url_for("show_pass", pass_code=pass_code))
 
-    if release_slot_booking(booking.id, "cancelled_by_user", refund_credit=True):
+    # Up to the limit (24 hours before) the présence goes back on the passport. After it the
+    # player can still give up the seat, without getting the présence back.
+    from utils import (slot_cancel_deadline, get_slot_cancel_hours, notify_session_admin,
+                       notify_session_event)
+    late = bool(booking.slot and slot_cancel_deadline(booking.slot) < local_now())
+    refunded = bool(booking.credit_consumed) and not late
+
+    if release_slot_booking(booking.id, "cancelled_late" if late else "cancelled_by_user",
+                            refund_credit=not late, unless_attended=True):
         db.session.commit()
-        flash("Séance annulée. Votre crédit vous a été remis.", "success")
+        notify_session_event(app, "sessionCancelled", [booking_id], refunded=refunded, late=late)
+        notify_session_admin(app, [booking.slot_id], "cancelled",
+                             player=passport.user.name if passport.user else "")
+        if late:
+            flash(f"Séance annulée. À moins de {get_slot_cancel_hours()} heures de la séance, "
+                  "la présence n'est pas remise sur votre passeport.", "warning")
+        else:
+            flash("Séance annulée. Votre présence est remise sur votre passeport.", "success")
     else:
         flash("Cette réservation a déjà été annulée.", "warning")
 
     return redirect(url_for("show_pass", pass_code=pass_code))
+
+
+@app.route("/pass/<pass_code>/session/<int:booking_id>.ics")
+def session_calendar_file(pass_code, booking_id):
+    """The "Ajouter à mon agenda" link. Public like show_pass: the pass_code is the credential."""
+    from flask import make_response
+    from models import Passport, SlotBooking
+    from utils import build_session_ics
+
+    passport = Passport.query.filter_by(pass_code=pass_code).first()
+    booking = db.session.get(SlotBooking, booking_id)
+    if (not passport or not booking or booking.passport_id != passport.id or not booking.slot
+            or booking.status not in ("held", "confirmed")):
+        return "Séance introuvable", 404
+
+    response = make_response(build_session_ics(booking))
+    response.headers["Content-Type"] = "text/calendar; charset=utf-8"
+    response.headers["Content-Disposition"] = "inline; filename=seance.ics"
+    response.headers["Cache-Control"] = "no-cache"   # the place can change after the first click
+    return response
 
 
 @app.route("/redeem-qr/<pass_code>", methods=["POST"])
@@ -7782,7 +7808,7 @@ def edit_passport(passport_id):
     passport = db.session.get(Passport, passport_id)
     if not passport:
         flash("Passport not found.", "error")
-        return redirect(url_for("dashboard2"))
+        return redirect(url_for("dashboard"))
 
     from models import PassportType
 
@@ -7870,6 +7896,9 @@ def edit_passport(passport_id):
 
 @app.route("/scan-qr")
 def scan_qr():
+    if "admin" not in session:
+        return redirect(url_for("login"))
+
     from models import Activity
     activity_id = request.args.get('activity_id', type=int)
     activities = Activity.query.filter_by(status='active').order_by(Activity.name).all()
@@ -10385,7 +10414,10 @@ def activity_expenses(activity_id, expense_id=None):
 
 @app.route("/admin/delete-income/<int:income_id>", methods=["POST"])
 def delete_income(income_id):
-    income = Income.query.get_or_404(income_id)
+    if "admin" not in session:
+        return redirect(url_for("login"))
+
+    income =Income.query.get_or_404(income_id)
     activity_id = income.activity_id
     activity = Activity.query.get(activity_id)
 
@@ -10419,7 +10451,10 @@ def delete_income(income_id):
 
 @app.route("/admin/delete-expense/<int:expense_id>", methods=["POST"])
 def delete_expense(expense_id):
-    expense = Expense.query.get_or_404(expense_id)
+    if "admin" not in session:
+        return redirect(url_for("login"))
+
+    expense =Expense.query.get_or_404(expense_id)
     activity_id = expense.activity_id
     activity = Activity.query.get(activity_id)
 
@@ -10497,165 +10532,13 @@ def mark_expense_paid(expense_id):
         return jsonify({'success': False, 'message': str(e)}), 500
 
 
-@app.route("/admin/activity", methods=["GET", "POST"])
-@app.route("/admin/activity/<int:activity_id>", methods=["GET", "POST"])
-def activity_form(activity_id=None):
+@app.route("/admin/activity/<int:activity_id>")
+def activity_form(activity_id):
+    """Where the income and expense pages send the admin back to. It used to be a second Edit
+    Activity page that saved only half of the form: prices and sessions were silently lost."""
     if "admin" not in session:
         return redirect(url_for("login"))
-
-    activity = db.session.get(Activity, activity_id) if activity_id else None
-    is_edit = bool(activity)
-
-    if request.method == "POST":
-        # Validate BEFORE staging anything in the session. Creating the Activity first would
-        # leave a half-built row (name unset, created_by hardcoded to 1) pending in the session
-        # on the reject path — harmless today only because nothing queries before the redirect,
-        # which is exactly the kind of ordering that breaks when someone adds a lookup here.
-        if reserved_activity_name(request.form.get("name")):
-            flash("\"Boutique\" is reserved — the Financial Report uses it for shop product "
-                  "sales. Please choose a different activity name.", "error")
-            return redirect(url_for("activity_form", activity_id=activity_id) if activity_id
-                            else url_for("list_activities"))
-
-        if not activity:
-            activity = Activity(created_by=1)  # replace with session-based admin ID if available
-            db.session.add(activity)
-
-        activity.name = request.form.get("name")
-        activity.type = request.form.get("type")
-        activity.status = request.form.get("status")
-        activity.description = request.form.get("description")
-
-        # Dates
-        try:
-            activity.start_date = datetime.strptime(request.form.get("start_date"), "%Y-%m-%dT%H:%M")
-        except:
-            activity.start_date = None
-
-        try:
-            activity.end_date = datetime.strptime(request.form.get("end_date"), "%Y-%m-%dT%H:%M")
-        except:
-            activity.end_date = None
-
-        # Handle image upload
-        upload_file = request.files.get("upload_image")
-        if upload_file and upload_file.filename:
-            upload_file.seek(0, 2)
-            if upload_file.tell() > 10 * 1024 * 1024:
-                flash("Image file is too large. Maximum size is 10MB.", "error")
-                return redirect(request.referrer or url_for('dashboard'))
-            upload_file.seek(0)
-            # Files land in /static and are served as-is, so only image extensions are allowed —
-            # an uploaded .html would otherwise be served from our domain (stored XSS).
-            ext = os.path.splitext(upload_file.filename)[1].lower()
-            if ext not in {".jpg", ".jpeg", ".png", ".gif", ".webp"}:
-                flash("Please upload a JPG, PNG, GIF or WebP image.", "error")
-                return redirect(request.referrer or url_for('dashboard'))
-            filename = f"activity_{uuid.uuid4().hex}{ext}"
-            path = os.path.join(app.static_folder, "uploads/activity_images", filename)
-            upload_file.save(path)
-            activity.image_filename = filename
-
-        elif request.form.get("selected_image_filename"):
-            activity.image_filename = os.path.basename(request.form.get("selected_image_filename"))
-
-        db.session.commit()
-        flash("Activity saved.", "success")
-        return redirect(url_for("dashboard"))
-
-    # Financial summary
-    if activity:
-        # Same source AND same period handling as /edit-activity, which renders this identical
-        # form. It previously summed the raw tables all-time while /edit-activity read the view
-        # for the fiscal year, so the same form reached by two URLs showed two different sets of
-        # numbers for the same activity.
-        from utils import get_financial_data_from_views, get_fiscal_year_range
-
-        period = request.args.get('period', 'fy')
-        start_date, end_date = None, None
-        if period == 'fy':
-            fy_start, fy_end = get_fiscal_year_range()
-            start_date = fy_start.strftime('%Y-%m-%d')
-            end_date = fy_end.strftime('%Y-%m-%d')
-
-        financial_data = get_financial_data_from_views(
-            start_date=start_date, end_date=end_date, activity_filter=activity.id
-        )
-
-        summary = {
-            "passport_income": financial_data['summary']['cash_received'],
-            "other_income": 0,  # the view reports one revenue figure, it does not split sources
-            "total_income": financial_data['summary']['cash_received'],
-            "total_expenses": financial_data['summary']['cash_paid'],
-            "net_income": financial_data['summary']['net_cash_flow'],
-        }
-    else:
-        summary = None
-
-    # Get passport types for the activity
-    if activity:
-        passport_types_objects = activity.passport_types
-        # Convert to dictionaries for JSON serialization
-        passport_types = []
-        for pt in passport_types_objects:
-            passport_types.append({
-                'id': pt.id,
-                'name': pt.name,
-                'price_per_user': pt.price_per_user,
-                'sessions_included': pt.sessions_included
-            })
-    else:
-        passport_types = []
-    
-    # Get Google Maps API key for Places Autocomplete
-    google_maps_api_key = os.environ.get('GOOGLE_MAPS_API_KEY', '')
-
-    # Get payment email for display
-    display_email = get_setting("DISPLAY_PAYMENT_EMAIL", "")
-    payment_email = display_email if display_email else get_setting("MAIL_USERNAME", "")
-
-    # Smart accordion expansion: detect which sections have non-default data
-    if activity:
-        has_workflow_data = (
-            activity.workflow_type == 'approval_first' or
-            getattr(activity, 'offer_passport_renewal', False)
-        )
-        has_capacity_data = (
-            getattr(activity, 'is_quantity_limited', False) or
-            getattr(activity, 'allow_quantity_selection', False) or
-            getattr(activity, 'max_sessions', None)
-        )
-        has_schedule_data = (
-            activity.start_date or
-            activity.end_date
-        )
-        has_discord_data = bool(getattr(activity, 'discord_webhook_url', None))
-        has_advanced_data = (
-            (getattr(activity, 'goal_revenue', 0) and activity.goal_revenue > 0) or
-            activity.status == 'archived' or
-            bool(activity.get_inherited_activity_ids())
-        )
-        advanced_expanded = (
-            has_workflow_data or has_capacity_data or has_schedule_data or
-            has_discord_data or has_advanced_data
-        )
-    else:
-        advanced_expanded = False
-
-    if activity:
-        other_activities = Activity.query.filter(Activity.id != activity.id) \
-                                          .order_by(Activity.start_date.desc().nullslast()).all()
-    else:
-        other_activities = Activity.query.order_by(Activity.start_date.desc().nullslast()).all()
-
-    return render_template("activity_form.html",
-                           activity=activity,
-                           passport_types=passport_types,
-                           summary=summary,
-                           google_maps_api_key=google_maps_api_key,
-                           payment_email=payment_email,
-                           advanced_expanded=advanced_expanded,
-                           other_activities=other_activities)
+    return redirect(url_for("edit_activity", activity_id=activity_id))
 
 
 @app.route("/delete-activity/<int:activity_id>", methods=["POST"])
@@ -10770,7 +10653,7 @@ def activity_dashboard(activity_id):
     activity = db.session.get(Activity, activity_id)
     if not activity:
         flash("Activity not found", "error")
-        return redirect(url_for("dashboard2"))
+        return redirect(url_for("dashboard"))
 
     # Activities this one is configured to inherit passports from (view/act on, not copy)
     inherited_activity_ids = activity.get_inherited_activity_ids()
@@ -12032,7 +11915,7 @@ def send_passport_reminder(passport_id):
     passport = db.session.get(Passport, passport_id)
     if not passport:
         flash("Passport not found!", "error")
-        return redirect(url_for("dashboard2"))
+        return redirect(url_for("dashboard"))
 
     if passport.paid:
         flash("Cannot send reminder for paid passport!", "error")
@@ -13179,25 +13062,10 @@ def survey_results(survey_id):
 
 @app.route("/send-survey-invitations/<int:survey_id>", methods=["POST"])
 def send_survey_invitations(survey_id):
-    import sys
-    log_file = open("/tmp/survey_debug.log", "a")
-    def log(msg):
-        print(msg)
-        log_file.write(msg + "\n")
-        log_file.flush()
-        sys.stdout.flush()
-
-    log(f"\n{'='*80}")
-    log(f"🚀 SEND_SURVEY_INVITATIONS ROUTE CALLED - Survey ID: {survey_id}")
-    log(f"{'='*80}\n")
-
     if "admin" not in session:
-        log("No admin in session - redirecting to login")
-        log_file.close()
         return redirect(url_for("login"))
 
     from sqlalchemy.orm import joinedload
-    print(f"📥 Loading survey with eager loading...")
     survey = db.session.get(Survey, survey_id, options=[
         joinedload(Survey.activity)
     ])
@@ -13281,8 +13149,6 @@ def send_survey_invitations(survey_id):
             
             # Send email invitation
             try:
-                log(f"🔵 Preparing to send survey invitation to {passport.user.email}")
-
                 from utils import send_survey_invitation_email
                 send_survey_invitation_email(
                     current_app._get_current_object(), passport, survey, response, question_count
@@ -13293,14 +13159,7 @@ def send_survey_invitations(survey_id):
 
             except Exception as e:
                 # Log error but continue with other invitations
-                import traceback
-                import io
-                log(f"Failed to send survey invitation to {passport.user.email}")
-                log(f"Error: {e}")
-                log(f"Traceback:")
-                tb_output = io.StringIO()
-                traceback.print_exc(file=tb_output)
-                log(tb_output.getvalue())
+                logger.exception("Survey invitation failed for passport %s", passport.id)
                 failed_count += 1
                 failed_emails.append(passport.user.email)
                 
@@ -13544,7 +13403,11 @@ def email_template_customization(activity_id):
         'redeemPass': 'Pass Redeemed',
         'survey_invitation': 'Survey Invitation'
     }
-    
+    # Only activities with sessions ever send these four.
+    if activity.uses_scheduling:
+        from utils import SESSION_EMAIL_NAMES
+        template_types.update(SESSION_EMAIL_NAMES)
+
     # Get existing customizations or initialize empty
     current_templates = activity.email_templates or {}
     
@@ -13663,7 +13526,11 @@ def save_email_templates(activity_id):
         'redeemPass': 'Pass Redeemed',
         'survey_invitation': 'Survey Invitation'
     }
-    
+    if activity.uses_scheduling:
+        from utils import SESSION_EMAIL_NAMES
+        template_names.update(SESSION_EMAIL_NAMES)
+        template_types += list(SESSION_EMAIL_NAMES)
+
     # If individual save, validate the template type
     if is_individual_save and single_template not in template_types:
         return jsonify({
@@ -13809,7 +13676,8 @@ def save_email_templates(activity_id):
                 template_data.pop('custom_message', None)
 
             # Handle show_qr_code toggle (only for templates with QR codes)
-            if template_type in ['newPass', 'paymentReceived', 'redeemPass', 'latePayment']:
+            if template_type in ['newPass', 'paymentReceived', 'redeemPass', 'latePayment',
+                                 'sessionBooked', 'sessionReminder', 'sessionMoved']:
                 # Checkbox: 'on' if checked, empty/missing if unchecked
                 form_value = request.form.get(f'{template_type}_show_qr_code')
                 show_qr_code = form_value == 'on'
@@ -13898,8 +13766,8 @@ def reset_email_template(activity_id):
         template_type = data['template_type']
         
         # Valid template types
-        valid_templates = ['newPass', 'paymentReceived', 'latePayment', 'signup', 'signup_payment_first', 'redeemPass', 'survey_invitation']
-        if template_type not in valid_templates:
+        from utils import EMAIL_TEMPLATE_TYPES
+        if template_type not in EMAIL_TEMPLATE_TYPES:
             return jsonify({
                 'success': False,
                 'message': 'Invalid template type'
@@ -13984,7 +13852,8 @@ def email_preview(activity_id):
         return redirect(url_for("login"))
     
     from models import Activity
-    from utils import get_email_context, safe_template, generate_qr_code_image, get_setting, EMAIL_QR_BOX_SIZE
+    from utils import (get_email_context, safe_template, generate_qr_code_image, get_setting, EMAIL_QR_BOX_SIZE,
+                       SESSION_EMAIL_TYPES, sample_session_context)
     from flask import render_template
     from datetime import datetime
     import os
@@ -14032,7 +13901,7 @@ def email_preview(activity_id):
         base_context['activity'] = activity
 
     # Add email blocks for templates that need them
-    elif template_type in ['newPass', 'paymentReceived', 'redeemPass', 'latePayment']:
+    elif template_type in ['newPass', 'paymentReceived', 'redeemPass', 'latePayment'] or template_type in SESSION_EMAIL_TYPES:
         # Create sample pass data using proper class structure
         class PassData:
             def __init__(self):
@@ -14083,6 +13952,7 @@ def email_preview(activity_id):
         # the CTA button entirely and looks like a template bug. Real sends never take this path.
         base_context['pass_url'] = _get_pass_url(pass_data) or f"{request.host_url.rstrip('/')}/pass/{pass_data.pass_code}"
         base_context['uses_scheduling'] = bool(activity and activity.uses_scheduling)
+        base_context.update(sample_session_context(activity, template_type, base_context['pass_url']))
 
         # Sample history, in the {label, date, by} shape utils._build_history_rows() produces
         # for real sends, so the preview shows the same table customers receive.
@@ -14187,7 +14057,8 @@ def email_preview_live(activity_id):
         return redirect(url_for("login"))
     
     from models import Activity
-    from utils import get_email_context, safe_template, generate_qr_code_image, ContentSanitizer, get_setting, EMAIL_QR_BOX_SIZE
+    from utils import (get_email_context, safe_template, generate_qr_code_image, ContentSanitizer, get_setting,
+                       EMAIL_QR_BOX_SIZE, SESSION_EMAIL_TYPES, sample_session_context)
     from flask import render_template
     from datetime import datetime
     import os
@@ -14214,7 +14085,7 @@ def email_preview_live(activity_id):
     }
     
     # Add email blocks for templates that need them
-    if template_type in ['newPass', 'paymentReceived', 'redeemPass', 'latePayment']:
+    if template_type in ['newPass', 'paymentReceived', 'redeemPass', 'latePayment'] or template_type in SESSION_EMAIL_TYPES:
         # Create sample pass data using proper class structure
         class PassData:
             def __init__(self):
@@ -14284,6 +14155,7 @@ def email_preview_live(activity_id):
         # the CTA button entirely and looks like a template bug. Real sends never take this path.
         base_context['pass_url'] = _get_pass_url(pass_data) or f"{request.host_url.rstrip('/')}/pass/{pass_data.pass_code}"
         base_context['uses_scheduling'] = bool(activity and activity.uses_scheduling)
+        base_context.update(sample_session_context(activity, template_type, base_context['pass_url']))
 
         # Same {label, date, by} shape as a real send (utils._build_history_rows).
         base_context['history_rows'] = [
@@ -14311,7 +14183,7 @@ def email_preview_live(activity_id):
     live_customizations = {}
 
     # Handle show_qr_code toggle from form data (for templates that have QR codes)
-    if template_type in ['newPass', 'paymentReceived', 'redeemPass', 'latePayment']:
+    if template_type in ['newPass', 'paymentReceived', 'redeemPass', 'latePayment'] or template_type in SESSION_EMAIL_TYPES:
         show_qr_form_key = f'{template_type}_show_qr_code'
         qr_form_val = request.form.get(show_qr_form_key)
         if qr_form_val is not None:
@@ -14358,7 +14230,7 @@ def email_preview_live(activity_id):
 
         # Get show_qr_code setting from merged template (default True)
         show_qr_code = True
-        if template_type in ['newPass', 'paymentReceived', 'redeemPass', 'latePayment']:
+        if template_type in ['newPass', 'paymentReceived', 'redeemPass', 'latePayment'] or template_type in SESSION_EMAIL_TYPES:
             show_qr_code = merged_template.get('show_qr_code', True)
         context['show_qr_code'] = show_qr_code
 
@@ -14556,7 +14428,8 @@ def test_email_template(activity_id):
         return redirect(url_for("login"))
     
     from models import Activity
-    from utils import send_email, get_email_context, safe_template, get_setting, generate_qr_code_image, EMAIL_QR_BOX_SIZE
+    from utils import (send_email, get_email_context, safe_template, get_setting, generate_qr_code_image,
+                       EMAIL_QR_BOX_SIZE, SESSION_EMAIL_TYPES, sample_session_context)
     from flask import render_template
     from datetime import datetime
     import os
@@ -14597,7 +14470,7 @@ def test_email_template(activity_id):
             # email_preview(). Seeding them pins English copy over the activity's French text.
 
         # Add email blocks for templates that need them
-        elif template_type in ['newPass', 'paymentReceived', 'redeemPass', 'latePayment']:
+        elif template_type in ['newPass', 'paymentReceived', 'redeemPass', 'latePayment'] or template_type in SESSION_EMAIL_TYPES:
             # Create test pass data for email blocks
             # Using a simple class to provide dot notation access
             class PassData:
@@ -14644,6 +14517,7 @@ def test_email_template(activity_id):
             from utils import _get_pass_url
             base_context['pass_url'] = _get_pass_url(pass_data)
             base_context['uses_scheduling'] = bool(activity and activity.uses_scheduling)
+            base_context.update(sample_session_context(activity, template_type, base_context['pass_url']))
 
             # Every pass template carries the history table, in the same {label, date, by}
             # shape a real send builds (utils._build_history_rows).
@@ -14693,7 +14567,8 @@ def test_email_template(activity_id):
         import base64
         inline_images = {}
 
-        QR_TEMPLATES = {'newPass', 'paymentReceived', 'redeemPass', 'latePayment'}
+        QR_TEMPLATES = {'newPass', 'paymentReceived', 'redeemPass', 'latePayment',
+                        'sessionBooked', 'sessionReminder', 'sessionMoved'}
         if template_type in QR_TEMPLATES:
             inline_images['qr_code'] = generate_qr_code_image('TEST123', box_size=EMAIL_QR_BOX_SIZE)
             print(f"   Added QR code: {len(inline_images['qr_code'])} bytes")

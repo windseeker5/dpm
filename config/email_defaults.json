@@ -47,5 +47,29 @@
     "admin_message": "<p>Bonjour <strong>{{ user_name }}</strong>,</p><p>Merci d'avoir participé à <strong>{{ activity_name }}</strong>! Avez-vous 2 minutes pour nous dire ce que vous en avez pensé? Vos réponses nous aident à nous améliorer.</p><p>Merci!<br><strong>L'équipe {{ organization_name }}</strong></p>",
     "cta_text": "Répondre au sondage",
     "cta_url": "{survey_url}"
+  },
+  "sessionBooked": {
+    "subject": "Séance réservée : {{ session_date }}",
+    "title": "Votre place est réservée!",
+    "admin_message": "<p>Bonjour <strong>{{ user_name }}</strong>,</p><p>Votre place est réservée. Présentez votre code QR à votre arrivée.</p><p>À bientôt,<br><strong>L'équipe {{ organization_name }}</strong></p>",
+    "cta_text": "Gérer mes séances"
+  },
+  "sessionCancelled": {
+    "subject": "Séance annulée : {{ session_date }}",
+    "title": "Votre séance est annulée",
+    "admin_message": "<p>Bonjour <strong>{{ user_name }}</strong>,</p><p>Votre séance est annulée. {{ session_note }}</p><p>À bientôt,<br><strong>L'équipe {{ organization_name }}</strong></p>",
+    "cta_text": "Réserver une autre séance"
+  },
+  "sessionReminder": {
+    "subject": "C'est demain à {{ session_time }} : {{ activity_name }}",
+    "title": "C'est demain!",
+    "admin_message": "<p>Bonjour <strong>{{ user_name }}</strong>,</p><p>On vous attend demain! Présentez votre code QR à votre arrivée.</p><p>{{ session_note }}</p><p>À bientôt,<br><strong>L'équipe {{ organization_name }}</strong></p>",
+    "cta_text": "Gérer mes séances"
+  },
+  "sessionMoved": {
+    "subject": "Changement de lieu : {{ session_date }}",
+    "title": "Votre séance change de lieu",
+    "admin_message": "<p>Bonjour <strong>{{ user_name }}</strong>,</p><p>Le lieu de votre séance a changé. La date et l'heure restent les mêmes, et votre place est toujours réservée.</p><p>Votre séance est déjà dans votre agenda? Ajoutez-la de nouveau et supprimez l'ancienne.</p><p>À bientôt,<br><strong>L'équipe {{ organization_name }}</strong></p>",
+    "cta_text": "Gérer mes séances"
   }
 }

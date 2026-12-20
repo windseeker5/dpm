@@ -85,6 +85,13 @@
   the "Message au destinataire" field and is NOT the Interac security question — people put it
   in the wrong field otherwise and the transfer stops matching.
 #}
+{# Only when the activity frees unpaid spots: the limit to pay (utils.pay_before_label). #}
+{% macro pay_before_notice(pay_before) -%}
+<div style="padding-top:16px; font-size:15px; line-height:1.6; color:{{ C_INK }};">
+  Payez avant le <strong>{{ pay_before | e }}</strong> pour garder votre place.
+</div>
+{%- endmacro %}
+
 {% macro signup_code_notice(signup_code) -%}
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
        style="width:100%; background-color:#fff8e6; border:1px solid #f0d9a0; border-radius:8px; margin-top:16px;">
@@ -182,13 +189,16 @@
   instead, the same reliable pattern already used for the non-photo (mascot) branch below,
   which never used absolute positioning and never broke.
 
+  `subline` is an optional second line under the headline. The session emails use the pair for
+  the date and the place, so a player sees when and where before anything else.
+
   `is_photo=False` is for the shipped default/mascot artwork (a small icon-style illustration
   centred on a plain field, not a photo) — real DB testing showed the cover-cropped treatment
   ghosting the character's own artwork behind the scrim. That case is contained on a neutral
   field instead of full-bleed. Callers pass `hero_is_photo` (from `get_activity_hero_image()`'s
   `is_template_default`, negated).
 #}
-{% macro photo_band(hero_image_url, eyebrow, headline, is_photo=True) -%}
+{% macro photo_band(hero_image_url, eyebrow, headline, is_photo=True, subline=None) -%}
 {% if hero_image_url %}
 {% if is_photo %}
 <tr>
@@ -200,7 +210,7 @@
 <tr>
   <td bgcolor="{{ C_INK }}" style="padding:14px 32px; background-color:{{ C_INK }};">
     {% if eyebrow %}<div style="font-size:11px; font-weight:700; letter-spacing:0.1em; text-transform:uppercase; color:rgba(255,255,255,0.75); margin:0 0 4px 0; line-height:1.4;">{{ eyebrow }}</div>{% endif %}
-    <div style="font-size:22px; font-weight:700; color:#ffffff; line-height:1.3; letter-spacing:-0.01em; margin:0;">{{ headline }}</div>
+    <div style="font-size:22px; font-weight:700; color:#ffffff; line-height:1.3; letter-spacing:-0.01em; margin:0;">{{ headline }}</div>{% if subline %}<div style="font-size:16px; color:#ffffff; line-height:1.4; padding-top:4px;">{{ subline }}</div>{% endif %}
   </td>
 </tr>
 {% else %}
@@ -212,7 +222,7 @@
 <tr>
   <td bgcolor="{{ C_INK }}" style="padding:14px 32px; background-color:{{ C_INK }};">
     {% if eyebrow %}<div style="font-size:11px; font-weight:700; letter-spacing:0.1em; text-transform:uppercase; color:rgba(255,255,255,0.75); margin:0 0 4px 0; line-height:1.4;">{{ eyebrow }}</div>{% endif %}
-    <div style="font-size:18px; font-weight:700; color:#ffffff; line-height:1.3; letter-spacing:-0.01em; margin:0;">{{ headline }}</div>
+    <div style="font-size:18px; font-weight:700; color:#ffffff; line-height:1.3; letter-spacing:-0.01em; margin:0;">{{ headline }}</div>{% if subline %}<div style="font-size:16px; color:#ffffff; line-height:1.4; padding-top:4px;">{{ subline }}</div>{% endif %}
   </td>
 </tr>
 {% endif %}
@@ -313,4 +323,29 @@
 {% if items %}
 {% call well(label) %}{{ rows_block(items, outer_border=False, top_margin=0, muted=muted) }}{% endcall %}
 {% endif %}
+{%- endmacro %}
+
+
+{#
+  A dated session: when, where, calendar link, until when it can be cancelled. Shared by the
+  four session emails and by newPass/paymentReceived when a session is booked. `session` is the
+  plain dict from utils.session_email_data(). Place and court are typed by the admin and
+  rows_block() prints values with |safe, hence the |e on each one ({% set %} blocks escape on their own).
+#}
+{% macro session_rows(session, label='Séance', credits=None) -%}
+{% set items = [{'label': label, 'value': session.date | e}] %}
+{% if session.old_place %}
+  {% set _ = items.append({'label': 'Nouveau lieu', 'value': session.place | e}) %}
+  {% set old %}<span style="font-weight:400; color:#4a5568;">{{ session.old_place }}</span>{% endset %}
+  {% set _ = items.append({'label': 'Ancien lieu', 'value': old}) %}
+{% elif session.place %}
+  {% set _ = items.append({'label': 'Lieu', 'value': session.place | e}) %}
+{% endif %}
+{% if session.calendar_url %}
+  {% set agenda %}<a href="{{ session.calendar_url }}" style="color:{{ C_INK }}; text-decoration:underline;">Ajouter à mon agenda</a>{% endset %}
+  {% set _ = items.append({'label': 'Agenda', 'value': agenda}) %}
+{% endif %}
+{% if session.deadline %}{% set _ = items.append({'label': 'Annulation possible', 'value': "jusqu'au " ~ session.deadline}) %}{% endif %}
+{% if credits is not none %}{% set _ = items.append({'label': 'Présences restantes', 'value': credits}) %}{% endif %}
+{{ section_card('Votre séance', items) }}
 {%- endmacro %}

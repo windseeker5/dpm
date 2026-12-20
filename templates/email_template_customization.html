@@ -261,7 +261,7 @@
               </div>
 
               <div class="mini-body">
-                {% if template_key in ['newPass', 'paymentReceived', 'redeemPass', 'latePayment'] %}
+                {% if template_key in ['newPass', 'paymentReceived', 'redeemPass', 'latePayment', 'sessionBooked', 'sessionCancelled', 'sessionReminder', 'sessionMoved'] %}
                   <!-- Participant identity — plain text, mirrors identity_block(). -->
                   <div class="mini-identity mb-1">
                     <div class="placeholder" style="width: 22%;"></div>
@@ -284,10 +284,10 @@
                     </div>
                   </div>
 
-                  {% if template_key != 'latePayment' %}
+                  {% if template_key not in ['latePayment', 'sessionCancelled'] %}
                   <!-- QR — title above, tight frame below, mirrors qr_block()'s label param
-                       ("Code d'accès") and .pass-qr-frame. Skipped for latePayment: the pass
-                       isn't usable until paid, matching NO_QR_TEMPLATES in utils.py. -->
+                       ("Code d'accès") and .pass-qr-frame. Skipped for latePayment and
+                       sessionCancelled, matching NO_QR_TEMPLATES in utils.py. -->
                   <div class="mini-well-title"></div>
                   <div class="mini-qr-frame-wrap mb-1">
                     <div class="mini-qr-frame"></div>
@@ -638,7 +638,7 @@
            latePayment is excluded: the passport isn't usable until it's paid, so that layout
            renders no code and the switch would do nothing. Keep in step with
            utils.NO_QR_TEMPLATES. -->
-      {% if template_key in ['newPass', 'paymentReceived', 'redeemPass'] %}
+      {% if template_key in ['newPass', 'paymentReceived', 'redeemPass', 'sessionBooked', 'sessionReminder', 'sessionMoved'] %}
       <div class="mb-3">
         <label class="form-check">
           <input type="checkbox"
@@ -659,7 +659,7 @@
 <!-- Email Template Editor Scripts -->
 <script src="{{ url_for('static', filename='tinymce/tinymce.min.js') }}"></script>
 <script src="{{ url_for('static', filename='js/email-template-editor.js') }}"></script>
-<script src="{{ url_for('static', filename='js/email-template-enhanced.js') }}"></script>
+<script src="{{ url_for('static', filename='js/email-template-enhanced.js') }}?v=2"></script>
 
 <script>
 // Fixed Email Template Interface

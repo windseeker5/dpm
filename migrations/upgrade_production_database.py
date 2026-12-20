@@ -5203,6 +5203,98 @@ def task64_add_shop_page_tables(cursor):
 
 
 # ============================================================================
+# TASK 65: Session Place, Court and Reminder Stamp
+# ============================================================================
+def task65_add_session_place(cursor):
+    """Give each session a place and a court, and allow two courts at the same time.
+
+    The old UNIQUE (activity_id, starts_at) made a second court at the same hour impossible.
+    SQLite cannot drop a constraint, so the table is rebuilt: new table, copy, drop, rename.
+    The new table takes the old name at the end, so slot_booking's foreign key text never
+    changes (the opposite order is what left dangling "_old" keys; see tasks 58 and 59).
+    """
+    log("📍", "TASK 65: Adding place and court to sessions", Colors.BLUE)
+
+    if not check_table_exists(cursor, 'activity_slot'):
+        log("⏭️ ", "  activity_slot table doesn't exist, skipping", Colors.YELLOW)
+        return True
+
+    if check_table_exists(cursor, 'slot_booking') and not check_column_exists(cursor, 'slot_booking', 'reminder_sent_dt'):
+        cursor.execute("ALTER TABLE slot_booking ADD COLUMN reminder_sent_dt DATETIME")
+        log("✅", "  Added column 'reminder_sent_dt' to slot_booking", Colors.GREEN)
+
+    cursor.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='activity_slot'")
+    if 'uq_activity_slot_start_place' in cursor.fetchone()[0]:
+        log("⏭️ ", "  Sessions already have a place and a court", Colors.YELLOW)
+        return True
+
+    # With foreign keys on, DROP TABLE would cascade and delete every booking.
+    cursor.execute("PRAGMA foreign_keys")
+    if cursor.fetchone()[0]:
+        raise RuntimeError("foreign_keys is ON; refusing to rebuild activity_slot")
+
+    def counts():
+        cursor.execute("SELECT (SELECT COUNT(*) FROM activity_slot), (SELECT COUNT(*) FROM slot_booking)")
+        return cursor.fetchone()
+
+    before = counts()
+    location = "location" if check_column_exists(cursor, 'activity_slot', 'location') else "''"
+    court = "court" if check_column_exists(cursor, 'activity_slot', 'court') else "''"
+
+    cursor.execute("""
+        CREATE TABLE activity_slot_new (
+            id INTEGER NOT NULL PRIMARY KEY,
+            activity_id INTEGER NOT NULL,
+            starts_at DATETIME NOT NULL,
+            ends_at DATETIME,
+            capacity INTEGER NOT NULL DEFAULT 1,
+            seats_taken INTEGER NOT NULL DEFAULT 0,
+            label VARCHAR(120),
+            location VARCHAR(150) NOT NULL DEFAULT '',
+            court VARCHAR(40) NOT NULL DEFAULT '',
+            status VARCHAR(20) NOT NULL DEFAULT 'active',
+            created_dt DATETIME,
+            created_by INTEGER,
+            FOREIGN KEY(activity_id) REFERENCES activity (id) ON DELETE CASCADE,
+            FOREIGN KEY(created_by) REFERENCES admin (id),
+            CONSTRAINT uq_activity_slot_start_place UNIQUE (activity_id, starts_at, location, court),
+            CONSTRAINT ck_activity_slot_seats_nonneg CHECK (seats_taken >= 0),
+            CONSTRAINT ck_activity_slot_seats_le_cap CHECK (seats_taken <= capacity)
+        )
+    """)
+    cursor.execute(f"""
+        INSERT INTO activity_slot_new (id, activity_id, starts_at, ends_at, capacity, seats_taken,
+                                       label, location, court, status, created_dt, created_by)
+        SELECT id, activity_id, starts_at, ends_at, capacity, seats_taken,
+               label, {location}, {court}, status, created_dt, created_by
+          FROM activity_slot
+    """)
+    cursor.execute("DROP TABLE activity_slot")
+    # Legacy mode: rename this table only, never touch what other objects say about it.
+    cursor.execute("PRAGMA legacy_alter_table = ON")
+    try:
+        cursor.execute("ALTER TABLE activity_slot_new RENAME TO activity_slot")
+    finally:
+        cursor.execute("PRAGMA legacy_alter_table = OFF")
+    cursor.execute("CREATE INDEX ix_activity_slot_activity_id ON activity_slot (activity_id)")
+    cursor.execute("""CREATE INDEX ix_activity_slot_activity_status_start
+                      ON activity_slot (activity_id, status, starts_at)""")
+
+    # Every unpaid signup used to get a time limit. Now only those made while "Free unpaid spots" is
+    # on have one, so turning it on later must not free these. A card checkout keeps its limit.
+    cursor.execute("""
+        UPDATE slot_booking SET held_until = NULL
+         WHERE status = 'held' AND held_until IS NOT NULL
+           AND signup_id NOT IN (SELECT id FROM signup WHERE payment_method = 'stripe')
+    """)
+
+    if counts() != before:
+        raise RuntimeError(f"Row count changed while rebuilding activity_slot: {before} -> {counts()}")
+    log("✅", f"  Sessions rebuilt: {before[0]} session(s) and {before[1]} booking(s) kept", Colors.GREEN)
+    return True
+
+
+# ============================================================================
 # TASK 62: Add Any Column models.py Has That the Database Lacks
 # ============================================================================
 def _sqlite_default_literal(column, dialect):
@@ -5366,6 +5458,7 @@ def main():
         ("Email Copy: Quebec-French Rewrite", task61_clear_pre_quebec_rewrite_email_copy),
         ("Financial Views: Ticket or Donation", task63_transactions_detail_ticket_or_donation),
         ("Shop: Custom Pages", task64_add_shop_page_tables),
+        ("Sessions: Place, Court, Reminder", task65_add_session_place),
         # After every hand-written task, so it only catches columns none of them added.
         ("Columns Missing From models.py", task62_add_columns_missing_from_models),
         # Runs last so it verifies the final schema; earlier it checked for columns

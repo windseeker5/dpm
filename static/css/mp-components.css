@@ -2568,6 +2568,276 @@ a.mp-page-btn:hover {
 }
 
 /*
+  Session List (partials/activity_sessions.html): rows that open to show their players.
+  The arrow sits beside the date, the whole row reacts to the mouse, and an open row stays
+  tinted. overflow stays visible for the row menus.
+*/
+#sessions {
+  scroll-margin-top: 6rem; /* clears the fixed top bar after an action */
+}
+
+.mp-session-list {
+  --session-hover: color-mix(in oklab, var(--mp-muted) 75%, var(--mp-background));
+  --session-indent: calc(var(--tblr-card-spacer-x) + 2rem); /* under the date, past the arrow */
+  overflow: visible;
+}
+
+.mp-session:not(:last-child) {
+  border-bottom: 1px solid var(--mp-border);
+}
+
+.mp-session__head {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding-right: var(--tblr-card-spacer-x);
+  transition: background-color 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.mp-session__head:hover,
+.mp-session__head:has(.mp-session__toggle[aria-expanded="true"]) {
+  background: var(--session-hover);
+}
+
+.mp-session:last-child .mp-session__head:has(.mp-session__toggle[aria-expanded="false"]) {
+  border-radius: 0 0 var(--mp-radius-md) var(--mp-radius-md);
+}
+
+.mp-session__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.mp-session__toggle {
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr) auto auto minmax(7rem, auto);
+  align-items: center;
+  column-gap: 0.75rem;
+  width: 100%;
+  min-height: 4rem;
+  padding: 0.625rem 0.5rem 0.625rem var(--tblr-card-spacer-x);
+  border: 0;
+  border-radius: var(--mp-radius-sm);
+  background: none;
+  color: var(--mp-foreground);
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mp-session__toggle:focus-visible,
+.mp-session__add:focus-visible {
+  outline: 2px solid var(--mp-ring);
+  outline-offset: -3px;
+}
+
+.mp-session__arrow {
+  color: var(--mp-muted-foreground);
+  font-size: 1.125rem;
+  transition: transform 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.mp-session__head:hover .mp-session__arrow {
+  color: var(--mp-foreground);
+}
+
+.mp-session__toggle[aria-expanded="true"] .mp-session__arrow {
+  transform: rotate(90deg);
+}
+
+.mp-session__when,
+.mp-session-player__name {
+  display: block;
+  color: var(--mp-foreground);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.mp-session__place,
+.mp-session-player__pass {
+  display: block;
+  color: var(--mp-muted-foreground);
+}
+
+.mp-session__players {
+  grid-column: 3;
+}
+
+/* Side by side rather than stacked: overlapping circles cut the second initial. */
+.mp-session__players .mp-avatar-group {
+  gap: 0.25rem;
+}
+
+.mp-session .mp-session__players .mp-avatar-group > .mp-avatar-initials {
+  margin-left: 0;
+  box-shadow: none;
+}
+
+.mp-session__toggle[aria-expanded="true"] .mp-session__players {
+  display: none;
+}
+
+.mp-session__unpaid {
+  grid-column: 4;
+}
+
+.mp-session__count {
+  grid-column: 5;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A session that is over has no menu: keep its number in line with the others. */
+.mp-session__head--over {
+  padding-right: calc(var(--tblr-card-spacer-x) + 2.25rem);
+}
+
+.mp-session-player {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr) auto 7rem 2rem;
+  align-items: center;
+  column-gap: 0.75rem;
+  padding: 0.625rem var(--tblr-card-spacer-x) 0.625rem var(--session-indent);
+  border-top: 1px solid var(--mp-border);
+}
+
+.mp-session-player__badges {
+  grid-column: 3;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.mp-session-player__check-in {
+  grid-column: 4;
+  justify-self: end;
+  white-space: nowrap;
+}
+
+.mp-session-player__checked-in {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--mp-muted-foreground);
+}
+
+.mp-session__add {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr);
+  align-items: center;
+  column-gap: 0.75rem;
+  width: 100%;
+  min-height: 3rem;
+  padding: 0.5rem var(--tblr-card-spacer-x) 0.5rem var(--session-indent);
+  border: 0;
+  border-top: 1px solid var(--mp-border);
+  background: none;
+  color: var(--mp-foreground);
+  font-weight: 500;
+  text-align: left;
+}
+
+.mp-session__add:hover {
+  background: var(--session-hover);
+}
+
+.mp-session:last-child .mp-session__add {
+  border-radius: 0 0 var(--mp-radius-md) var(--mp-radius-md);
+}
+
+.mp-session__add .ti {
+  justify-self: center;
+  color: var(--mp-muted-foreground);
+  font-size: 1.125rem;
+}
+
+.mp-session__empty {
+  margin: 0;
+  padding: 0.75rem var(--tblr-card-spacer-x) 0.75rem var(--session-indent);
+  border-top: 1px solid var(--mp-border);
+  color: var(--mp-muted-foreground);
+}
+
+@media (max-width: 767.98px) {
+  .mp-session-list {
+    --session-indent: 0.75rem;
+  }
+
+  .mp-session__head {
+    padding-right: 0.25rem;
+  }
+
+  .mp-session__head--over {
+    padding-right: 0.75rem;
+  }
+
+  .mp-session__toggle {
+    grid-template-columns: 1.25rem minmax(0, 1fr) auto;
+    row-gap: 0.125rem;
+    padding-left: 0.75rem;
+  }
+
+  .mp-session__text {
+    display: contents;
+  }
+
+  .mp-session__arrow,
+  .mp-session__when,
+  .mp-session__count {
+    grid-row: 1;
+  }
+
+  .mp-session__count {
+    grid-column: 3;
+  }
+
+  .mp-session__place,
+  .mp-session__players,
+  .mp-session__unpaid {
+    grid-column: 2 / 4;
+    justify-self: start;
+  }
+
+  .mp-session__players,
+  .mp-session__unpaid,
+  .mp-session-player__badges {
+    margin-top: 0.25rem;
+  }
+
+  .mp-session-player {
+    grid-template-columns: 2rem minmax(0, 1fr) auto 2.75rem;
+    padding-right: 0.25rem;
+  }
+
+  .mp-session-player__badges {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  .mp-session-player__check-in {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .mp-session-player > .mp-action-menu,
+  .mp-session__head > .mp-action-menu {
+    justify-content: center;
+    width: 2.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mp-session__head,
+  .mp-session__arrow {
+    transition: none;
+  }
+}
+
+/*
   Button Group — port of KDUI's button_group(). Fuses adjacent .mp-btn
   elements into one control: shared radius on the ends only, 1px overlap so
   no doubled borders between buttons (same sibling-radius-stripping trick

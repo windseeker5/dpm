@@ -242,7 +242,7 @@ Radius is deliberately small and consistent: `--mp-radius: 0.625rem` (10px) as t
 ### Image Picker
 - **Structure:** A labelled 100px photo thumbnail stays visible; activating it reveals one inline drawer separated by the standard Border token.
 - **Sources:** Search and Upload share the same drawer and are selected with the standard Switch component. Search composes the standard Input and icon Button; Upload uses the standard file Input.
-- **Behavior:** `macros/image_picker.html` owns all markup and `photo-normalizer.js` adds page-specific image search, cropping, thumbnail, and removal behavior. Pages must call the macro rather than recreating the shell.
+- **Behavior:** `templates/macros/image_picker.html` owns all markup and `photo-normalizer.js` adds page-specific image search, cropping, thumbnail, and removal behavior. Pages must call the macro rather than recreating the shell.
 - **Responsive:** The drawer shrinks within the available form width without horizontal page overflow; the thumbnail remains a fixed, reliable target.
 
 ### Form Dialog
@@ -258,6 +258,13 @@ Radius is deliberately small and consistent: `--mp-radius: 0.625rem` (10px) as t
 ### Collapsible Section
 - **Purpose:** Use for a substantial optional group such as Advanced Settings; use Accordion for multiple peer FAQ-style items.
 - **Structure:** Native `<details>/<summary>` via `collapsible_section()`, with a title, optional description and standard chevron. No Bootstrap collapse JavaScript is required.
+
+### Session List
+- **Purpose:** Rows that open to show the people inside, for a list the organizer works from on game day (`templates/partials/activity_sessions.html`). Use Accordion for questions and answers, Data Table for flat lists.
+- **Row:** The arrow sits right before the date and turns down when open. The whole row is the button, tints under the mouse, and stays tinted while open. Its action menu is a separate ghost kebab beside it.
+- **Content:** A plain list of people under their session, never a table with its own headings. Closed rows show up to four initials, side by side.
+- **Color:** Only a problem is colored ("Not paid"). The normal state (paid) says nothing.
+- **Actions:** Check in is a button on game day only, and asks first with the same dialog as a passport's check-in. Undo is in the person's menu. Saving redraws that session only and nothing else moves, so a second tap can't land on another person. Errors use the floating alert for the same reason.
 
 ### Navigation
 - **Filter Tabs:** a segmented track (Muted background, Border edge) with a sliding-indicator active pill (inset ring, not a border) — matched deliberately to GitHub's file-view tab pattern. Scroll position across a tab click's page reload is preserved automatically.
@@ -288,7 +295,7 @@ The public storefront (`/shop`, built in `templates/shop.html` on `_public_base.
 ### Do:
 - **Do** use `.dashboard-container` for all page-header/page-body content.
 - **Do** wrap form fields and footer action buttons in `.mp-form-content` inside a full-width card.
-- **Do** use the shared macros (`macros/buttons.html`, `macros/badge.html`, `macros/action_menu.html`, `macros/filter_tabs.html`, etc.) for every instance of a component — extend the macro/CSS if it can't do what's needed, rather than hand-rolling a one-off.
+- **Do** use the shared macros (`templates/macros/buttons.html`, `templates/macros/badge.html`, `templates/macros/action_menu.html`, `templates/macros/filter_tabs.html`, etc.) for every instance of a component — extend the macro/CSS if it can't do what's needed, rather than hand-rolling a one-off.
 - **Do** keep standard button labels plain text (Save, Submit, Cancel, Update) with no leading icon.
 - **Do** reserve Tenant Blue for the current-page indicator, KPI trend series, and future per-tenant branding — nothing else.
 

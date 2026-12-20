@@ -1,8 +1,7 @@
 """Trusted session booking and attendance skills."""
 
-from datetime import datetime
-
 from models import Activity, ActivitySlot, SlotBooking, User, db
+from utils import local_now
 from wayne.types import SkillDefinition, SkillResult
 from .helpers import MAX_ROWS, activity_filter, activity_label, date_bounds, period_label, rows_from
 
@@ -19,7 +18,7 @@ def available_session_seats(args, language):
             (ActivitySlot.capacity - ActivitySlot.seats_taken).label("seats_left"),
         )
         .join(Activity, Activity.id == ActivitySlot.activity_id)
-        .filter(ActivitySlot.status == "active", ActivitySlot.starts_at >= datetime.now())
+        .filter(ActivitySlot.status == "active", ActivitySlot.starts_at >= local_now())
     )
     query = activity_filter(query, Activity.name, activity)
     mode = args.get("mode")

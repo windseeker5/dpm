@@ -1,5 +1,5 @@
 {% extends "_public_base.html" %}
-{% from 'macros/select.html' import select %}
+{% from 'macros/input.html' import text_input %}
 {% from 'macros/choice_cards.html' import choice_cards %}
 {% from 'macros/buttons.html' import button %}
 {% from 'macros/status_mark.html' import status_mark %}
@@ -79,6 +79,21 @@
     <p class="text-secondary mt-3 mb-0">{{ activity.description }}</p>
     {% endif %}
 
+    {% if activity.uses_scheduling %}
+    <hr class="my-3">
+    {{ choice_cards(
+      name="slot_id",
+      label="Choisissez votre séance",
+      columns=1,
+      selected="" if session_options | length == 1 else none,
+      options=session_options,
+      required=True
+    ) }}
+    <p class="text-secondary small mt-2 mb-0">
+      Annulation possible jusqu'à {{ cancel_hours }} heures avant la séance.
+    </p>
+    {% endif %}
+
     {% if passport_type_options %}
     <hr class="my-3">
     {{ choice_cards(
@@ -89,24 +104,6 @@
       options=passport_type_options,
       required=True
     ) }}
-    {% endif %}
-
-    {% if activity.uses_scheduling %}
-    {% set selectable_slots = available_slots | rejectattr('is_full') | list %}
-    <hr class="my-3">
-    <div>
-      {% call select(id="slot_id", label="Choisissez votre séance",
-                     placeholder="Décider plus tard — je choisirai depuis mon passeport") %}
-        {% for slot in selectable_slots %}
-        <option value="{{ slot.id }}">
-          {{ format_slot_label(slot) }} — {{ slot.seats_left }} {{ "place restante" if slot.seats_left == 1 else "places restantes" }}
-        </option>
-        {% endfor %}
-      {% endcall %}
-      <p class="text-secondary small mt-2 mb-0">
-        Vous pourrez modifier votre choix plus tard depuis votre passeport.
-      </p>
-    </div>
     {% endif %}
 
     {% if activity.allow_quantity_selection and not activity.uses_scheduling %}
@@ -212,5 +209,18 @@
     if (increaseButton) increaseButton.addEventListener('click', function () { updateQty(1); });
   })();
 </script>
+{% endif %}
+
+{% if activity.uses_scheduling %}
+<form method="POST" action="{{ url_for('sessions.send_my_link', activity_id=activity.id) }}" class="card mt-3">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <div class="card-body">
+    <h2 class="mb-1">Vous avez déjà un passeport?</h2>
+    <p class="text-secondary mb-3">Entrez votre courriel : nous vous enverrons votre lien pour réserver.</p>
+    {{ text_input(id="my-link-email", name="email", label="Courriel", type="email", placeholder="vous@exemple.ca",
+                  attrs={"required": "required", "autocomplete": "email"}) }}
+    <div class="mt-3">{{ button("Recevoir mon lien", variant="outline", type="submit", attrs={"class": "w-100"}) }}</div>
+  </div>
+</form>
 {% endif %}
 {% endblock %}
