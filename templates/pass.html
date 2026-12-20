@@ -650,7 +650,11 @@
             <i class="ti ti-calendar-x mb-2 text-danger" style="font-size: 2rem;" aria-hidden="true"></i>
             <h3>Annuler cette séance?</h3>
             <div class="text-muted">{{ format_slot_label(booking.slot) }}</div>
+            {% if booking.is_late_cancel %}
+            <div class="text-muted mt-2">La séance est trop proche : la présence ne sera pas remise sur votre passeport.</div>
+            {% else %}
             <div class="text-muted mt-2">Cette présence sera remise sur votre passeport.</div>
+            {% endif %}
           </div>
           <div class="modal-footer">
             {{ button("Garder", variant="link", attrs={"class": "w-100", "data-bs-dismiss": "modal"}) }}

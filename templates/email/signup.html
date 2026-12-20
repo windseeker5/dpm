@@ -7,13 +7,15 @@
   escaped (`| e`) because rows_block() renders them with |safe.
 #}
 {% extends "email/_base.html" %}
-{% from "email/components.html" import rows_block, well %}
+{% from "email/components.html" import rows_block, session_rows, well %}
 
 {% set preheader = 'Nous avons bien reçu votre inscription — nous la confirmons sous peu.' %}
 {% set photo_eyebrow = 'Inscription reçue' %}
 
 {% block content %}
-<tr>
+{% if next_session %}<tr>
+  <td class="mp-pad" style="padding:24px 32px 0 32px;">{{ session_rows(next_session) }}</td>
+</tr>{% endif %}<tr>
   <td class="mp-pad" style="padding:24px 32px 0 32px;">
     {% call well('Votre inscription') %}
       {{ rows_block([

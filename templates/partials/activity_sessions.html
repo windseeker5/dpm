@@ -1,0 +1,290 @@
+{# The Sessions list on the activity page. Data: session_list() in api/sessions.py.
+   Check in, Mark paid and Approve reuse the dialogs already on the activity page. #}
+{% from 'macros/action_menu.html' import action_menu %}
+{% from 'macros/avatar.html' import avatar_group, avatar_initials %}
+{% from 'macros/buttons.html' import button %}
+{% from 'macros/data_table.html' import table_empty_state %}
+{% from 'macros/filter_tabs.html' import filter_tabs %}
+{% from 'macros/form_dialog.html' import form_dialog %}
+{% from 'macros/input.html' import text_input %}
+{% from 'macros/select.html' import select %}
+{% from 'macros/switch.html' import switch %}
+
+{% set list = session_list(activity) %}
+
+{% macro session_fields(prefix, defaults={}) %}
+{{ text_input(id=prefix ~ "-date", name="date", label="Date", type="date", attrs={"required": "required"}) }}
+{{ text_input(id=prefix ~ "-time", name="time", label="Time", type="time", attrs={"required": "required"}) }}
+{{ text_input(id=prefix ~ "-location", name="location", label="Place", value=defaults.location, attrs={"maxlength": "150"}) }}
+{{ text_input(id=prefix ~ "-court", name="court", label="Terrain (optional)", attrs={"maxlength": "40"}) }}
+{{ text_input(id=prefix ~ "-capacity", name="capacity", label="Spots", type="number", value=defaults.capacity,
+              attrs={"required": "required", "min": "1", "max": "1000", "inputmode": "numeric"}) }}
+{% endmacro %}
+
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-3 mt-4 mb-3" id="sessions">
+  <h2 class="mb-0">Sessions</h2>
+  {{ button("Add session", variant="outline", icon="ti-plus",
+            attrs={"data-bs-toggle": "modal", "data-bs-target": "#addSessionDialog"}) }}
+</div>
+
+<div class="card mp-data-table mp-session-list">
+  <div class="card-header">
+    <div class="d-flex justify-content-center align-items-center w-100">{{ filter_tabs(tabs=list.tabs) }}</div>
+  </div>
+
+  {% if not list.rows %}
+    {% if list.show_past %}
+    {{ table_empty_state(icon="ti-calendar", title="No past sessions") }}
+    {% else %}
+    {{ table_empty_state(icon="ti-calendar", title="No sessions yet",
+         description="Add one as soon as the court is confirmed.") }}
+    {% endif %}
+  {% else %}
+  <p class="visually-hidden" id="sessionStatus" role="status"></p>
+  <ul class="list-unstyled m-0" id="sessionRows" data-key="mp-open-sessions-{{ activity.id }}">
+  {% for s in list.rows %}
+    {% set place = ", " ~ s.place if s.place else "" %}
+    <li class="mp-session" id="session-{{ s.id }}">
+      <div class="mp-session__head{% if s.over %} mp-session__head--over{% endif %}">
+        <h3 class="mp-session__title">
+          <button type="button" class="mp-session__toggle" aria-expanded="{{ 'true' if loop.first else 'false' }}" aria-controls="session-{{ s.id }}-players">
+            <i class="ti ti-chevron-right mp-session__arrow" aria-hidden="true"></i>
+            <span class="mp-session__text">
+              <span class="mp-session__when">{{ s.when }}</span>
+              {% if s.place or not s.over %}<span class="mp-session__place">{{ s.place or "No place yet" }}</span>{% endif %}
+            </span>
+            {% if s.players %}<span class="mp-session__players">{{ avatar_group(s.players | map(attribute="name") | list, max=4, size="sm") }}</span>{% endif %}
+            {% if s.unpaid %}<span class="mp-session__unpaid badge bg-yellow-lt text-yellow-lt-fg">{{ s.unpaid }} not paid</span>{% endif %}
+            <span class="mp-session__count{% if s.full %} fw-bold{% elif not s.players %} text-muted{% endif %}">{{ s.count }}</span>
+          </button>
+        </h3>
+        {% if not s.over %}
+        {{ action_menu(id="session-menu-" ~ s.id, variant="ghost", trigger_label="Actions for " ~ s.when ~ place, items=[
+             {"label": "Edit session", "icon": '<i class="ti ti-pencil"></i>', "attrs": s.edit},
+             {"type": "separator"},
+             {"label": "Cancel session", "icon": '<i class="ti ti-calendar-x"></i>', "attrs": s.cancel}]) }}
+        {% endif %}
+      </div>
+      <div id="session-{{ s.id }}-players"{% if not loop.first %} hidden{% endif %}>
+        {% if not s.place and not s.over %}
+        <button type="button" class="mp-session__add" data-focus="location"{% for key, value in s.edit.items() %} {{ key }}="{{ value }}"{% endfor %}>
+          <i class="ti ti-map-pin" aria-hidden="true"></i>Add the place and terrain
+        </button>
+        {% endif %}
+        {% if s.players %}
+        <ul class="list-unstyled m-0">
+          {% for p in s.players %}
+          <li class="mp-session-player" id="{{ p.id }}">
+            {{ avatar_initials(p.name, size="sm") }}
+            <div>
+              {% if p.url %}<a class="mp-session-player__name" href="{{ p.url }}">{{ p.name }}</a>
+              {% else %}<span class="mp-session-player__name">{{ p.name }}</span>{% endif %}
+              <span class="mp-session-player__pass">{{ p.label }}</span>
+            </div>
+            {% if p.no_email or not p.paid %}
+            <div class="mp-session-player__badges">
+              {% if p.no_email %}<span class="badge bg-secondary-lt text-secondary-lt-fg">No emails</span>{% endif %}
+              {% if not p.paid %}<span class="badge bg-yellow-lt text-yellow-lt-fg">Not paid</span>{% endif %}
+            </div>
+            {% endif %}
+            <div class="mp-session-player__check-in">
+              {% if p.checked_in %}<span class="mp-session-player__checked-in"><i class="ti ti-check" aria-hidden="true"></i>Checked in</span>
+              {% elif p.check_in %}{{ button("Check in", variant="outline", size="sm", attrs=dict(p.check_in, **{"aria-label": "Check in " ~ p.name})) }}{% endif %}
+            </div>
+            {% if p.actions %}{{ action_menu(id=p.id ~ "-menu", items=p.actions, variant="ghost", trigger_label="Actions for " ~ p.name) }}{% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="mp-session__empty">{{ "Nobody was booked." if s.over else "Share the signup link or add an attendee." }}</p>
+        {% endif %}
+        {% if s.can_add %}
+        <button type="button" class="mp-session__add" data-bs-toggle="modal" data-bs-target="#addPlayerDialog"
+                data-url="{{ s.add_player_url }}" data-session="{{ s.when }}{{ place }}">
+          <i class="ti ti-plus" aria-hidden="true"></i>Add attendee
+        </button>
+        {% endif %}
+      </div>
+    </li>
+  {% endfor %}
+  </ul>
+  {% endif %}
+</div>
+{% if list.show_past and list.tabs[1].count > list.shown_limit %}
+<p class="mp-text-body mt-2 mb-0">The {{ list.shown_limit }} most recent sessions are shown.</p>
+{% endif %}
+
+{% set submit = "this.closest('.modal').querySelector('form').requestSubmit()" %}
+
+{% call form_dialog(id="addSessionDialog", title="Add session", confirm_label="Add session",
+     description="Place and spots are filled in from your last session.", confirm_attrs={"onclick": submit}) %}
+<form method="POST" class="mp-form-fields" action="{{ url_for('sessions.add', activity_id=activity.id) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {{ session_fields("add-session", list.defaults) }}
+  <button type="submit" hidden></button>
+</form>
+{% endcall %}
+
+{% call form_dialog(id="editSessionDialog", title="Edit session", confirm_label="Save", confirm_attrs={"onclick": submit}) %}
+<form method="POST" class="mp-form-fields">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <p class="mp-text-body mb-0" id="edit-session-booked"></p>
+  {{ session_fields("edit-session") }}
+  <div id="edit-session-notify-row" hidden>{{ switch(id="edit-session-notify", name="notify", label="Email the attendees", checked=True) }}</div>
+  <button type="submit" hidden></button>
+</form>
+{% endcall %}
+
+{% call form_dialog(id="addPlayerDialog", title="Add attendee", confirm_label="Add attendee", confirm_attrs={"onclick": submit}) %}
+<form method="POST" class="mp-form-fields">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <p class="mp-text-body mb-0" id="add-player-session"></p>
+  {% call select(id="add-player-passport", name="passport_id", label="Attendee", placeholder="Choose an attendee", required=True,
+                 description="People with at least one session left on their passport.") %}
+    {% for p in list.passports %}<option value="{{ p.id }}">{{ p.label }}</option>{% endfor %}
+  {% endcall %}
+  <p class="mp-text-body mb-0">Someone new? <a href="{{ url_for('create_passport', activity_id=activity.id) }}">Create their passport</a> first.</p>
+  <button type="submit" hidden></button>
+</form>
+{% endcall %}
+
+<dialog id="sessionConfirmDialog" class="mp-alert-dialog" aria-labelledby="sessionConfirmTitle"
+        aria-describedby="sessionConfirmText" onclick="if (event.target === this) this.close()">
+  <form method="POST">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="mp-alert-dialog__body">
+      <h2 id="sessionConfirmTitle" class="mp-alert-dialog__title"></h2>
+      <p id="sessionConfirmText" class="mp-alert-dialog__description"></p>
+    </div>
+    <div class="mp-alert-dialog__footer">
+      {{ button("Keep", variant="outline", attrs={"onclick": "this.closest('dialog').close()"}) }}
+      {{ button("", variant="destructive", type="submit", id="sessionConfirmButton") }}
+    </div>
+  </form>
+</dialog>
+
+<form method="POST" id="sessionPostForm" hidden><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"></form>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  const byId = (id) => document.getElementById(id);
+
+  document.addEventListener('click', function (event) {
+    const edit = event.target.closest('[data-session-edit]');
+    const confirm = event.target.closest('[data-session-confirm]');
+    const post = event.target.closest('[data-session-post]');
+    const toggle = event.target.closest('.mp-session__toggle');
+    if (edit) openEdit(edit);
+    if (confirm) {
+      const dialog = byId('sessionConfirmDialog');
+      dialog.querySelector('form').action = confirm.dataset.sessionConfirm;
+      byId('sessionConfirmTitle').textContent = confirm.dataset.title;
+      byId('sessionConfirmText').textContent = confirm.dataset.description;
+      byId('sessionConfirmButton').textContent = confirm.dataset.confirm;
+      dialog.showModal();
+    }
+    if (post) saveInPlace(post);
+    if (toggle) { setOpen(toggle, toggle.getAttribute('aria-expanded') !== 'true'); rememberOpen(); }
+  });
+
+  function setOpen(toggle, open) {
+    toggle.setAttribute('aria-expanded', open);
+    byId(toggle.getAttribute('aria-controls')).hidden = !open;
+  }
+
+  // Check in asks first, with the same dialog as a passport's check-in.
+  let checkInItem = null;
+  byId('redeem-modal').addEventListener('show.bs.modal', function (event) {
+    checkInItem = event.relatedTarget.closest('.mp-session-player') ? event.relatedTarget : null;
+  });
+  byId('redeem-modal-form').addEventListener('submit', function (event) {
+    if (!checkInItem) return;
+    event.preventDefault();
+    bootstrap.Modal.getInstance(byId('redeem-modal')).hide();
+    saveInPlace(checkInItem);
+  });
+
+  // Check in and Undo: save, then redraw only this session, so the page never jumps.
+  async function saveInPlace(item) {
+    if (item.getAttribute('aria-busy')) return;
+    item.setAttribute('aria-busy', 'true');
+    const row = item.closest('.mp-session');
+    const playerId = item.closest('.mp-session-player').id;
+    const done = item.dataset.done;
+    try {
+      const response = await fetch(item.dataset.sessionPost || item.dataset.redeemUrl, { method: 'POST', body: new FormData(byId('sessionPostForm')) });
+      if (response.status === 400) { window.location.reload(); return; }   // the login expired
+      if (!response.ok) throw new Error(response.status);
+      const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+      const fresh = page.getElementById(row.id);
+      if (!fresh) { window.location.reload(); return; }   // the session is gone
+      row.replaceWith(fresh);
+      setOpen(fresh.querySelector('.mp-session__toggle'), true);
+      const menu = byId(playerId + '-menu-trigger');
+      if (menu) menu.focus({ preventScroll: true });
+      byId('sessionStatus').textContent = menu ? done : '';
+    } catch (error) {
+      item.removeAttribute('aria-busy');
+      // Floating on purpose: a message inside the list would move the buttons under the finger.
+      showFlash('error', 'This was not saved. Check your connection and try again.');
+    }
+  }
+
+  let original = null;
+  function openEdit(item) {
+    const booked = parseInt(item.dataset.booked, 10);
+    original = { location: item.dataset.location, court: item.dataset.court, booked: booked };
+    byId('editSessionDialog').querySelector('form').action = item.dataset.sessionEdit;
+    ['date', 'time', 'location', 'court', 'capacity'].forEach(function (key) {
+      byId('edit-session-' + key).value = item.dataset[key];
+    });
+    // People booked this date and time, so only the place and the spots can still change.
+    byId('edit-session-date').readOnly = byId('edit-session-time').readOnly = booked > 0;
+    byId('edit-session-capacity').min = Math.max(1, booked);
+    const players = booked + (booked === 1 ? ' attendee' : ' attendees');
+    byId('edit-session-booked').textContent = booked
+      ? players + (booked === 1 ? ' is' : ' are') + ' booked, so the date and time can\'t change.' : '';
+    byId('edit-session-booked').hidden = !booked;
+    document.querySelector('label[for="edit-session-notify"]').textContent = 'Email ' + players + ' about the new place';
+    byId('edit-session-notify').checked = true;
+    showNotify();
+    if (item.dataset.focus) {
+      byId('editSessionDialog').addEventListener('shown.bs.modal', function () {
+        byId('edit-session-' + item.dataset.focus).focus();
+      }, { once: true });
+    }
+    bootstrap.Modal.getOrCreateInstance(byId('editSessionDialog')).show();
+  }
+  function showNotify() {
+    const moved = byId('edit-session-location').value.trim() !== original.location
+      || byId('edit-session-court').value.trim() !== original.court;
+    byId('edit-session-notify-row').hidden = !(moved && original.booked);
+  }
+  byId('edit-session-location').addEventListener('input', showNotify);
+  byId('edit-session-court').addEventListener('input', showNotify);
+
+  byId('addPlayerDialog').addEventListener('show.bs.modal', function (event) {
+    this.querySelector('form').action = event.relatedTarget.dataset.url;
+    byId('add-player-session').textContent = event.relatedTarget.dataset.session;
+    byId('add-player-passport').value = '';
+  });
+  byId('add-session-date').min = '{{ list.defaults.min_date }}';
+
+  // Keep the same sessions open after an action reloads the page.
+  const box = byId('sessionRows');
+  const toggles = () => Array.from(box.querySelectorAll('.mp-session__toggle'));
+  const idOf = (toggle) => toggle.getAttribute('aria-controls');
+  function rememberOpen() {
+    const open = toggles().filter((t) => t.getAttribute('aria-expanded') === 'true').map(idOf);
+    try { sessionStorage.setItem(box.dataset.key, JSON.stringify(open)); } catch (error) { /* private browsing */ }
+  }
+  if (box) {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(box.dataset.key));
+      if (saved && toggles().some((t) => saved.includes(idOf(t)))) {
+        toggles().forEach((t) => setOpen(t, saved.includes(idOf(t))));
+      }
+    } catch (error) { /* private browsing: the first session is open */ }
+  }
+});
+</script>

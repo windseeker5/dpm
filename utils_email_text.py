@@ -73,6 +73,16 @@ EMAIL_TEXT_VARIABLES = [
     ("sessions", "List of booked session labels"),
     ("signup_code", "Reference code for a payment-first signup"),
     ("requested_amount", "Amount requested at signup, preformatted"),
+    # Session emails only; empty everywhere else.
+    ("session_date", "Date and time of the session, e.g. mardi 22 décembre à 18 h 15"),
+    ("session_time", "Time of the session, e.g. 18 h 15"),
+    ("session_place", "Place and court of the session"),
+    ("session_old_place", "Place before the change (Changement de lieu)"),
+    ("cancel_before", "Limit to cancel and keep the présence, e.g. 19 h 15 ce soir"),
+    ("cancel_hours", "Hours before a session under which the présence is lost"),
+    ("session_note", "What applies to this attendee: présence given back or not, or the limit to cancel"),
+    ("session_refunded", "True when the présence went back on the passport"),
+    ("session_late", "True when the attendee cancelled after the limit"),
 ]
 
 
@@ -182,6 +192,16 @@ def build_email_text_context(
         # `{% if signup_code %}` is a valid test in any template.
         "signup_code": "",
         "requested_amount": "",
+        # Populated by the session emails only, for the same reason.
+        "session_date": "",
+        "session_time": "",
+        "session_place": "",
+        "session_old_place": "",
+        "cancel_before": "",
+        "cancel_hours": "",
+        "session_note": "",
+        "session_refunded": False,
+        "session_late": False,
         # Pre-existing names used by the survey/announcement text.
         "default_qt": 0,
         "activity_list": "",

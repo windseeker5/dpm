@@ -1,0 +1,30 @@
+{# A booking was cancelled, by the player or by the organizer. No QR: there is nothing to scan. #}
+{% extends "email/_base.html" %}
+{% from "email/components.html" import button, credit_line, session_rows %}
+
+{% set preheader = 'Votre présence est remise sur votre passeport.' if session_refunded else 'Votre place est libérée.' %}
+{% set photo_eyebrow = 'Séance annulée · ' ~ activity_name %}
+{% set photo_headline = session.headline %}
+{% set photo_subline = session.place %}
+
+{% block content %}
+
+{# pass_data is None for someone who signed up but has no passport yet. #}
+{% set total = pass_data.passport_type.sessions_included if pass_data and pass_data.passport_type else None %}
+
+<tr>
+  <td class="mp-pad" style="padding:24px 32px 0 32px;">
+    {{ session_rows(session, 'Séance annulée', credits=credit_line(pass_data.uses_remaining, total) if pass_data and ((total and total > 1) or (pass_data.uses_remaining or 0) > 1) else none) }}
+  </td>
+</tr>
+
+{% if pass_url %}
+<tr>
+  <td class="mp-pad" style="padding:0 32px 16px 32px;">
+    {# Always the real passport link, never cta_url — see docs/EMAIL.md. #}
+    {{ button(pass_url, cta_text or 'Réserver une autre séance') }}
+  </td>
+</tr>
+{% endif %}
+
+{% endblock %}

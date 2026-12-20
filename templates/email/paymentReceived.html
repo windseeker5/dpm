@@ -1,9 +1,11 @@
 {# Payment confirmed — a receipt for something that already happened. #}
 {% extends "email/_base.html" %}
-{% from "email/components.html" import rows_block, status_pill, qr_block, section_card, well, button, money, credit_line %}
+{% from "email/components.html" import rows_block, status_pill, qr_block, section_card, well, button, money, credit_line, session_rows %}
 
 {% set preheader = 'Nous avons bien reçu votre paiement — votre passeport est actif.' %}
-{% set photo_eyebrow = 'Paiement reçu' %}
+{% set photo_eyebrow = 'Paiement reçu' if not next_session else 'Séance confirmée · ' ~ activity_name %}
+{# With a session booked, its date and place take the headline instead of the activity name. #}
+{% if next_session %}{% set photo_headline = next_session.headline %}{% set photo_subline = next_session.place %}{% endif %}
 
 {% block content %}
 
@@ -19,15 +21,17 @@
 {# "Présences restantes" only when the passport can be used more than once — a one-use passport
    (a donation, a concert, a dinner) has nothing useful to count. #}
 {% if (total and total > 1) or (pass_data.uses_remaining or 0) > 1 %}{% set _ = facts.append({'label': 'Présences restantes', 'value': credit_line(pass_data.uses_remaining, total)}) %}{% endif %}
-{% if location %}{% set _ = facts.append({'label': 'Lieu', 'value': location}) %}{% endif %}
+{% if location and not (next_session and next_session.place) %}{% set _ = facts.append({'label': 'Lieu', 'value': location}) %}{% endif %}
 
-<tr>
+{% set passport_block %}<tr>
   <td class="mp-pad" style="padding:24px 32px 0 32px;">
     {% call well('Votre passeport') %}
       {{ rows_block(facts, outer_border=False, top_margin=0) }}
     {% endcall %}
   </td>
-</tr>
+</tr>{% endset %}{% if next_session %}<tr>
+  <td class="mp-pad" style="padding:24px 32px 0 32px;">{{ session_rows(next_session) }}</td>
+</tr>{% else %}{{ passport_block }}{% endif %}
 
 {% if show_qr_code %}
 <tr>
@@ -60,7 +64,7 @@
 </tr>
 {% endif %}
 
-{% if uses_scheduling and booked_slots %}
+{% if next_session %}{{ passport_block }}{% endif %}{% if uses_scheduling and booked_slots and (not next_session or booked_slots | length > 1) %}
 <tr>
   <td class="mp-pad" style="padding:0 32px;">
     {% set seance_items = [] %}

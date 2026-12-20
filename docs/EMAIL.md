@@ -4,7 +4,7 @@ The single reference for how Minipass email works, what changed in the August 20
 
 ## Overview
 
-Minipass sends **7 transactional email types**:
+Minipass sends **11 transactional email types**:
 
 | Template Key | Display Name | Trigger |
 |---|---|---|
@@ -15,16 +15,22 @@ Minipass sends **7 transactional email types**:
 | `signup_payment_first` | Signup Confirmation (Pay First) | User registers on payment-first activity |
 | `redeemPass` | Pass Redeemed | Pass is scanned/redeemed |
 | `survey_invitation` | Survey Invitation | Survey is sent |
+| `sessionBooked` | Session Booked | An attendee books a session, or an admin adds them |
+| `sessionCancelled` | Session Cancelled | The attendee cancels, an admin removes them, the session is cancelled, or an unpaid spot is freed (activity switch "Free unpaid spots", off by default) |
+| `sessionReminder` | Session Reminder | The morning before a session (job `session_reminders`); skipped for someone who just booked |
+| `sessionMoved` | Session Place Changed | An admin changes the place and leaves "Email the attendees" on |
+
+The four session types appear in the editor only for activities that use session booking.
 
 The authoritative list is `EMAIL_TEMPLATE_TYPES` in `utils.py:3470`.
 
-> **`templates/email/password_reset.html` is not one of the 7.** It sits in the same folder but is standalone — it does not extend `_base.html`, does not import `components.html`, has no per-activity customization, no preview route, and is outside `EMAIL_TEMPLATE_TYPES`. It is used only by the admin forgot-password flow (`forgot_password()`, `app.py:6371`). Do not fold it into the shared design system.
+> **`templates/email/password_reset.html` is not one of the 11.** It sits in the same folder but is standalone — it does not extend `_base.html`, does not import `components.html`, has no per-activity customization, no preview route, and is outside `EMAIL_TEMPLATE_TYPES`. It is used only by the admin forgot-password flow (`forgot_password()`, `app.py:6371`). Do not fold it into the shared design system.
 
 ## Architecture
 
 Two layers:
 
-1. **Shared design layer** — one base layout, one set of reusable macros, seven thin per-type templates. Lives in `templates/email/`.
+1. **Shared design layer** — one base layout, one set of reusable macros, eleven thin per-type templates. Lives in `templates/email/`.
 2. **Per-activity customization layer** — a JSON blob on `Activity.email_templates` overriding subject, title, admin message, hero image, org logo, and QR visibility.
 
 ## File locations
@@ -40,7 +46,8 @@ templates/email/
 ├── signup.html
 ├── signup_payment_first.html
 ├── survey_invitation.html
-└── password_reset.html     # NOT part of the 7 — standalone, see above
+├── sessionBooked.html, sessionCancelled.html, sessionReminder.html, sessionMoved.html
+└── password_reset.html     # NOT part of the 11 — standalone, see above
 
 config/email_defaults.json  # Default text per template type
 
@@ -94,6 +101,8 @@ Only when another unpaid signup in the same activity has the **same name and the
 | `newPass`, `paymentReceived`, `redeemPass` | `button(pass_url, cta_text or 'Voir mon passeport en ligne')` |
 | `latePayment` | `button(pass_url, cta_text or 'Effectuer le paiement')` |
 | `survey_invitation` | `button(survey_url, 'Répondre au formulaire')` |
+| `sessionBooked`, `sessionReminder`, `sessionMoved` | `button(pass_url, cta_text or 'Gérer mes séances')` |
+| `sessionCancelled` | `button(pass_url, cta_text or 'Réserver une autre séance')` |
 | `signup`, `signup_payment_first` | No CTA button |
 
 `signup` shows a short `Votre demande` recap list (participant + email, activity, status "En attente d'approbation") under the message. It only uses fields every real send has (`user_name`, `user_email`, `activity_name`), and escapes them with `| e` because `rows_block()` renders values with `|safe`.
@@ -138,7 +147,7 @@ Serving routes:
 
 URL: `/activity/<id>/email-templates` (`email_template_customization()`, `app.py:12637`)
 
-Editable per template type, per activity: subject, title, admin message (rich text), activity image (hero override), organization logo (shared across all 7 types), show-QR toggle (pass-style templates only).
+Editable per template type, per activity: subject, title, admin message (rich text), activity image (hero override), organization logo (shared across all types), show-QR toggle (pass-style templates only).
 
 - Save: `POST /activity/<id>/email-templates/save`
 - Reset: `POST /activity/<id>/email-templates/reset` (`app.py:12987`)
@@ -150,6 +159,22 @@ Reset deletes customization keys and uploaded files; the activity falls back to 
 ### Gotcha: editing the defaults does not update existing activities
 
 Each activity holds its **own frozen snapshot** of the defaults JSON in `activity.email_templates`. Editing `config/email_defaults.json` changes what *new* activities get — it does not retroactively touch existing ones. Fixing shared default copy means also applying it to any activity you are testing against.
+
+### Signup emails show the session
+
+`signup` and `signup_payment_first` show the session picked at signup (`next_session`, from `get_signup_session_data()`). Nothing is added when no session was picked.
+
+### Gotcha: one save per click
+
+Each save rewrites the whole `email_templates` JSON, so two saves at the same moment overwrite each other. `email-template-enhanced.js` used to send a second save on the same click, without the message or the QR choice; when it finished last, the admin's text was lost and the QR was switched off. Only the inline script in `email_template_customization.html` saves. Do not add another handler.
+
+### Session emails: `{{ session_note }}`
+
+The sentence that depends on the situation (présence given back or not, limit to cancel) is built by `session_note()` in `utils.py`. The default texts use that tag and hold no `{% if %}`, so there is no code in the text box for an admin to break.
+
+### Unpaid spots: the limit to pay
+
+When an activity frees unpaid spots, `signup_payment_first` and the shop order email say "Payez avant le …" under the Interac block. The line is in the layout, not in the admin's text, so it can't disagree with the setting. `pay_before_label()` in `utils.py` returns "" when nothing will be freed, and the email is then unchanged.
 
 ### Gotcha: `flag_modified()` on the JSON column
 
@@ -174,6 +199,8 @@ Call the trigger functions, not `send_email()` directly:
 
 - `notify_pass_event(app, event_type=..., pass_data=..., activity=...)` (`utils.py:4349`) — `newPass`, `paymentReceived`, `redeemPass`, `latePayment`.
 - `notify_signup_event(app, signup=..., activity=...)` (`utils.py:4221`) — `signup`, `signup_payment_first`, chosen from `activity.workflow_type`.
+- `notify_session_event(app, template_type, booking_ids, ...)` — the four session types. Call it after the commit.
+- `notify_session_admin(app, slot_ids, "full" | "cancelled")` — plain notice to the organizer, not a customizable template.
 - `send_survey_invitations(survey_id)` (`app.py:11891`) — `survey_invitation`.
 
 `get_email_context()` (`utils.py:4498`) merges, in order: hardcoded defaults → `config/email_defaults.json` → event data → activity customizations. `send_email()` (`utils.py:3509`) renders the template, inlines CSS with Premailer, builds `multipart/related` with deliverability headers, generates a real text/plain alternative, and sends over SMTP.
@@ -266,6 +293,7 @@ The `/email-preview` route is **same-origin** — it cannot reveal anything Gmai
 ### Related unit tests
 
 - `test/test_email_render.py` — renders all 7 the way a real send does; guards a regression where customized activities raised `UndefinedError` silently inside the send worker thread.
+- `test/test_session_emails.py`, `test/test_sessions_screen.py` — the session emails (customization, headers, reminder) and the Sessions list.
 - `test/test_email_text.py` — unit tests for `utils_email_text.py`.
 - `test/test_bulk_email_prod_path.py` — exercises `send_email()`'s production (non-debug) branch.
 
@@ -305,7 +333,7 @@ The org-logo overlay is a permanent, deliberate divergence — not an oversight 
 
 - Browser preview is same-origin; it cannot reveal what Gmail's sanitizer strips.
 - `cta_url` is not used in templates; `href` is always `pass_url` (or `survey_url`).
-- `latePayment` has no QR code (`NO_QR_TEMPLATES` in `utils.py`).
+- `latePayment` and `sessionCancelled` have no QR code (`NO_QR_TEMPLATES` in `utils.py`).
 - Editing `config/email_defaults.json` does not retroactively update existing activities.
 - After replacing a shipped default hero PNG, clear the LRU cache or restart the dev server.
 - `send_email()` redirects all mail to `MAIL_USERNAME` when Flask is in debug mode.

@@ -357,6 +357,12 @@
                                 {{ text_input(id="singleSlotCapacityInput", label="Capacity", type="number", value="6",
                                    attrs={"min": "1", "inputmode": "numeric"}) }}
                               </div>
+                              <div class="col-12 col-sm-8">
+                                {{ text_input(id="singleSlotLocationInput", label="Place (optional)", attrs={"maxlength": "150"}) }}
+                              </div>
+                              <div class="col-12 col-sm-4">
+                                {{ text_input(id="singleSlotCourtInput", label="Terrain (optional)", attrs={"maxlength": "40"}) }}
+                              </div>
                               <div class="col-12 d-grid d-sm-block">
                                 {{ button("Add session", id="addSingleSlotBtn", attrs={"disabled": "disabled"}) }}
                               </div>
@@ -387,6 +393,10 @@
                                     <div id="slotTimeChips" class="d-flex flex-wrap gap-2 mt-2" role="list" aria-live="polite"></div>
                                   </div>
                                 </div>
+                                <div class="row g-3">
+                                  <div class="col-md-6">{{ text_input(id="slotLocationInput", label="Place (optional)", attrs={"maxlength": "150"}) }}</div>
+                                  <div class="col-md-6">{{ text_input(id="slotCourtInput", label="Terrain (optional)", attrs={"maxlength": "40"}) }}</div>
+                                </div>
                                 {{ text_input(id="slotCapacityInput", label="Capacity per session", type="number", value="6",
                                    attrs={"min": "1", "inputmode": "numeric"}) }}
                                 <div id="slotPreviewMsg" class="mp-inline-note" role="status" aria-live="polite"></div>
@@ -414,7 +424,24 @@
                               empty_title="No sessions scheduled",
                               empty_description="Choose a date and time above, then add the session."
                             ) %}{% endcall %}
-                            <p class="mp-field__description">Sessions are saved with the activity.</p>
+                            <p class="mp-field__description">Sessions are saved with the activity. To change the place of a saved session, use the Sessions list on the activity page.</p>
+                          </section>
+
+                          <section class="mp-form-subsection" aria-labelledby="unpaid-spots-heading">
+                            <div class="mp-form-subsection__heading">
+                              <h4 id="unpaid-spots-heading">Unpaid spots</h4>
+                              <p>When this is off, an unpaid attendee keeps their spot, marked "Not paid".</p>
+                            </div>
+                            {{ switch(id="freeUnpaidSpots", name="free_unpaid_spots", label="Free unpaid spots",
+                               description="The signup email says when to pay, and the attendee gets an email if their spot is freed. Applies to new signups. Attendees waiting for your approval keep their spot.",
+                               checked=(activity and activity.unpaid_hold_hours),
+                               attrs={"aria-controls": "unpaidHoldSection",
+                                      "onchange": "document.getElementById('unpaidHoldSection').hidden = !this.checked"}) }}
+                            <div id="unpaidHoldSection"{% if not activity or not activity.unpaid_hold_hours %} hidden{% endif %}>
+                              {{ text_input(id="unpaidHoldHours", name="unpaid_hold_hours", label="Hours to pay", type="number",
+                                 value=(activity.unpaid_hold_hours if activity and activity.unpaid_hold_hours else 24),
+                                 attrs={"min": "1", "max": "720", "inputmode": "numeric"}) }}
+                            </div>
                           </section>
                         </div>
                       </div>
@@ -1935,6 +1962,8 @@
     const singleSlotDateInput = document.getElementById('singleSlotDateInput');
     const singleSlotTimeInput = document.getElementById('singleSlotTimeInput');
     const singleSlotCapacityInput = document.getElementById('singleSlotCapacityInput');
+    const singleSlotLocationInput = document.getElementById('singleSlotLocationInput');
+    const singleSlotCourtInput = document.getElementById('singleSlotCourtInput');
     const addSingleSlotBtn = document.getElementById('addSingleSlotBtn');
     const singleSlotMsg = document.getElementById('singleSlotMsg');
 
@@ -2067,9 +2096,17 @@
       addSelectedTime();
     });
 
-    function existingStartTimes() {
-      return Array.from(slotsContainer.querySelectorAll('input[name*="[starts_at]"]'))
-                  .map(i => i.value);
+    // Two courts can play at the same time, so a session is its start time and its place.
+    function slotKey(slot) {
+      const clean = value => (value || '').replace(/\s+/g, ' ').trim();
+      return [slot.starts_at, clean(slot.location), clean(slot.court)].join('|');
+    }
+
+    function existingSlotKeys() {
+      return Array.from(slotsContainer.children).map(row => slotKey({
+        starts_at: row.querySelector('input[name*="[starts_at]"]').value,
+        location: row.dataset.location, court: row.dataset.court
+      }));
     }
 
     function createSlotRow(slot) {
@@ -2081,6 +2118,11 @@
       const label = formatSlotLabel(slot.starts_at);
       const safeLabel = window.mpEditableCollection.escape(label);
       const safeStart = window.mpEditableCollection.escape(slot.starts_at);
+      const location = window.mpEditableCollection.escape(slot.location || '');
+      const court = window.mpEditableCollection.escape(slot.court || '');
+      const place = window.mpEditableCollection.escape(
+        [slot.location, slot.court && (slot.court.length <= 3 ? `terrain ${slot.court}` : slot.court)]
+          .filter(Boolean).join(', '));
       const removeLabel = booked > 0 ? 'Cancel session' : 'Remove session';
       const actions = window.mpEditableCollection.actionMenu(`session-actions-${safeId}`, [
         {label: removeLabel, icon: 'ti-trash', variant: 'destructive', attributes: {
@@ -2089,12 +2131,15 @@
       ]);
 
       return `
-        <tr data-id="${safeId}">
+        <tr data-id="${safeId}" data-location="${location}" data-court="${court}">
           <td data-label="Session" data-primary>
             <div class="fw-semibold">${safeLabel}</div>
+            ${place ? `<div class="text-muted">${place}</div>` : ''}
             <span class="mp-badge mt-1" data-variant="secondary" data-slot-booking-summary>${booked} of ${capacity} booked</span>
             <input type="hidden" name="slots[${safeId}][starts_at]" value="${safeStart}">
             <input type="hidden" name="slots[${safeId}][capacity]" value="${capacity}">
+            ${slot.id ? '' : `<input type="hidden" name="slots[${safeId}][location]" value="${location}">
+            <input type="hidden" name="slots[${safeId}][court]" value="${court}">`}
           </td>
           <td data-label="Capacity">
             <input type="number" class="mp-input mp-editable-collection__capacity slot-capacity-input"
@@ -2117,7 +2162,10 @@
       const time = singleSlotTimeInput.value;
       const capacity = parseInt(singleSlotCapacityInput.value, 10);
       if (!date || !time || !Number.isInteger(capacity) || capacity < 1) return null;
-      return { starts_at: `${date}T${time}`, capacity, seats_taken: 0 };
+      return {
+        starts_at: `${date}T${time}`, capacity, seats_taken: 0,
+        location: singleSlotLocationInput.value.trim(), court: singleSlotCourtInput.value.trim()
+      };
     }
 
     function updateSingleSlotState() {
@@ -2133,8 +2181,8 @@
     function addSingleSession() {
       const draft = getSingleSlotDraft();
       if (!draft) { updateSingleSlotState(); return; }
-      if (existingStartTimes().includes(draft.starts_at)) {
-        setSingleSlotMessage('That session already exists. Choose another date or time.', 'text-danger');
+      if (existingSlotKeys().includes(slotKey(draft))) {
+        setSingleSlotMessage('That session already exists. For a second court, enter its terrain.', 'text-danger');
         singleSlotTimeInput.focus();
         return;
       }
@@ -2147,7 +2195,8 @@
       singleSlotTimeInput.focus();
     }
 
-    [singleSlotDateInput, singleSlotTimeInput, singleSlotCapacityInput].forEach(function (input) {
+    [singleSlotDateInput, singleSlotTimeInput, singleSlotCapacityInput,
+     singleSlotLocationInput, singleSlotCourtInput].forEach(function (input) {
       input.addEventListener('input', updateSingleSlotState);
       input.addEventListener('keydown', function (event) {
         if (event.key !== 'Enter') return;
@@ -2172,18 +2221,21 @@
         return;
       }
 
-      const existing = existingStartTimes();
+      const location = document.getElementById('slotLocationInput').value.trim();
+      const court = document.getElementById('slotCourtInput').value.trim();
+      const existing = existingSlotKeys();
       let added = 0, skipped = 0;
 
       slotDates.forEach(d => {
         slotTimes.forEach(t => {
           const startsAt = `${d}T${t}`;
-          // One session per date+time per activity (DB-enforced), so skip duplicates
+          const draft = { starts_at: startsAt, capacity: capacity, seats_taken: 0, location: location, court: court };
+          // One session per start time and place (DB-enforced), so skip duplicates
           // rather than letting the save fail.
-          if (existing.indexOf(startsAt) !== -1) { skipped++; return; }
-          existing.push(startsAt);
+          if (existing.includes(slotKey(draft))) { skipped++; return; }
+          existing.push(slotKey(draft));
           slotsContainer.insertAdjacentHTML('beforeend',
-            createSlotRow({ starts_at: startsAt, capacity: capacity, seats_taken: 0 }));
+            createSlotRow(draft));
           added++;
         });
       });
@@ -2234,7 +2286,7 @@
       if (booked > 0) {
         pendingSlotRemoval = slotId;
         document.getElementById('cancelSlotMessage').textContent =
-          `This session has ${booked} booking(s). Cancelling it will free their seats and give their credits back.`;
+          `${booked} ${booked === 1 ? 'attendee is' : 'attendees are'} booked. When you save the activity, they get an email and the session goes back on their passport.`;
         cancelSlotModal.show();
         return;
       }
@@ -2255,13 +2307,19 @@
     });
 
     {% if activity and activity.slots %}
+    // The sessions this page knows about. Only these can be cancelled by saving: one added
+    // from the Sessions list since the page was opened must be left alone.
+    slotsContainer.closest('form').insertAdjacentHTML('beforeend',
+      '<input type="hidden" name="known_session_ids" value="{{ activity.slots | selectattr("status", "equalto", "active") | map(attribute="id") | join(",") }}">');
     const existingSlots = [
       {% for s in activity.slots if s.status == 'active' %}
       {
         id: {{ s.id }},
         starts_at: "{{ s.starts_at.strftime('%Y-%m-%dT%H:%M') }}",
         capacity: {{ s.capacity }},
-        seats_taken: {{ s.seats_taken }}
+        seats_taken: {{ s.seats_taken }},
+        location: {{ (s.location or '') | tojson }},
+        court: {{ (s.court or '') | tojson }}
       },
       {% endfor %}
     ];

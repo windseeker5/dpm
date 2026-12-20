@@ -79,6 +79,8 @@ class User(db.Model):
     
     # Email preferences
     email_opt_out = db.Column(db.Boolean, default=False, nullable=False)
+    # Last "send me my link" from the shop page: at most one every few minutes per address.
+    link_sent_dt = db.Column(db.DateTime, nullable=True)
 
     signups = db.relationship("Signup", backref="user", lazy=True)
     passports = db.relationship("Passport", backref="user", lazy=True)
@@ -128,6 +130,9 @@ class Activity(db.Model):
     # When True, ActivitySlot.capacity governs availability and max_sessions is ignored
     # (see utils.get_remaining_capacity).
     uses_scheduling = db.Column(db.Boolean, default=False, nullable=False, server_default="0")
+    # Free the spot of a signup still unpaid after this many hours. NULL = never: the spot
+    # stays booked, marked "Not paid", and the organizer decides.
+    unpaid_hold_hours = db.Column(db.Integer, nullable=True)
 
     # Stripe credit card payments
     accept_credit_card = db.Column(db.Boolean, default=False)
@@ -509,6 +514,12 @@ class ActivitySlot(db.Model):
     seats_taken = db.Column(db.Integer, nullable=False, default=0, server_default="0")
 
     label = db.Column(db.String(120), nullable=True)   # Optional admin override of the display name
+
+    # Where this session is played. On the session, not the activity: each one can be at a
+    # different place. Empty string (never NULL) when unset, because SQLite treats NULLs as
+    # distinct and the unique constraint below would stop catching duplicates.
+    location = db.Column(db.String(150), nullable=False, default="", server_default="")
+    court = db.Column(db.String(40), nullable=False, default="", server_default="")  # "Terrain"
     status = db.Column(db.String(20), nullable=False, default="active", server_default="active")
     # Values: "active" | "cancelled". Never hard-delete a slot that has bookings.
 
@@ -526,9 +537,10 @@ class ActivitySlot(db.Model):
 
     __table_args__ = (
         # Makes slot generation idempotent: a double-clicked "Generate" or a re-submitted
-        # form cannot create duplicate slots. Also forbids parallel tracks at the same
-        # time, which is an accepted and deliberate limitation.
-        db.UniqueConstraint("activity_id", "starts_at", name="uq_activity_slot_start"),
+        # form cannot create duplicate slots. Two sessions may share a start time when they
+        # are on different courts (or at different places).
+        db.UniqueConstraint("activity_id", "starts_at", "location", "court",
+                            name="uq_activity_slot_start_place"),
         db.Index("ix_activity_slot_activity_status_start", "activity_id", "status", "starts_at"),
         # Last line of defence against a counter bug silently overselling.
         db.CheckConstraint("seats_taken >= 0", name="ck_activity_slot_seats_nonneg"),
@@ -586,6 +598,9 @@ class SlotBooking(db.Model):
     # fulfils an unattended booking (no credit taken, it was paid at booking time), whereas
     # a scan with no unattended booking is a walk-in and DOES cost a credit.
     attended_dt = db.Column(db.DateTime, nullable=True)
+
+    # Set (UTC) the moment the "c'est demain" email is claimed, so it goes out once only.
+    reminder_sent_dt = db.Column(db.DateTime, nullable=True)
 
     # Same reasoning as ActivitySlot.activity: slot_id is NOT NULL, so the ORM must not
     # try to nullify it when a slot is deleted.

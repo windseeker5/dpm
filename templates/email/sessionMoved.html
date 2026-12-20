@@ -1,0 +1,37 @@
+{# The place or the court changed after people had booked. #}
+{% extends "email/_base.html" %}
+{% from "email/components.html" import qr_block, well, button, session_rows %}
+
+{% set preheader = 'Nouveau lieu : ' ~ session.place %}
+{% set photo_eyebrow = 'Changement de lieu · ' ~ activity_name %}
+{% set photo_headline = session.headline %}
+{% set photo_subline = session.place %}
+
+{% block content %}
+
+<tr>
+  <td class="mp-pad" style="padding:24px 32px 0 32px;">
+    {{ session_rows(session, 'Séance') }}
+  </td>
+</tr>
+
+{% if show_qr_code and pass_data %}
+<tr>
+  <td class="mp-pad" style="padding:0 32px;">
+    {% call well('Votre code QR') %}
+      {{ qr_block('cid:qr_code', pass_data.pass_code, 'Présentez ce code QR à votre arrivée.') }}
+    {% endcall %}
+  </td>
+</tr>
+{% endif %}
+
+{% if pass_url %}
+<tr>
+  <td class="mp-pad" style="padding:0 32px 16px 32px;">
+    {# Always the real passport link, never cta_url — see docs/EMAIL.md. #}
+    {{ button(pass_url, cta_text or 'Gérer mes séances') }}
+  </td>
+</tr>
+{% endif %}
+
+{% endblock %}

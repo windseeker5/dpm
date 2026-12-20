@@ -5,7 +5,7 @@
   No passport exists yet, so this email's job is entirely "here is how to pay".
 #}
 {% extends "email/_base.html" %}
-{% from "email/components.html" import interac_block, signup_code_notice %}
+{% from "email/components.html" import interac_block, pay_before_notice, session_rows, signup_code_notice %}
 
 {% set accent = '#b26a00' %}
 {% set preheader = 'Envoyez votre virement Interac pour réserver votre place.' %}
@@ -15,10 +15,13 @@
 
 {# Same 24px lead-in as the other emails' first section, so the gap under the message matches. #}
 {% set has_interac = requested_amount and payment_email %}
-{% if has_interac %}
+{% if next_session %}<tr>
+  <td class="mp-pad" style="padding:24px 32px 0 32px;">{{ session_rows(next_session) }}</td>
+</tr>{% endif %}{% if has_interac %}
 <tr>
   <td class="mp-pad" style="padding:24px 32px 0 32px;">
     {{ interac_block(requested_amount, payment_email, base_url) }}
+    {%- if pay_before %}{{ pay_before_notice(pay_before) }}{% endif %}
   </td>
 </tr>
 {% endif %}

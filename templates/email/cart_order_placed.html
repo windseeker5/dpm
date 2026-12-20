@@ -5,7 +5,7 @@
   template is never sent (the buyer goes straight to Stripe Checkout).
 #}
 {% extends "email/_base.html" %}
-{% from "email/components.html" import interac_block, rows_block, money, cart_code_notice %}
+{% from "email/components.html" import interac_block, rows_block, money, cart_code_notice, pay_before_notice %}
 
 {% set preheader = 'Commande reçue — instructions de paiement à l’intérieur.' %}
 {% set photo_eyebrow = 'Commande reçue' %}
@@ -21,6 +21,7 @@
 <tr>
   <td class="mp-pad" style="padding:0 32px;">
     {{ interac_block(money(total_amount), payment_email, base_url) }}
+    {%- if pay_before %}{{ pay_before_notice(pay_before) }}{% endif %}
   </td>
 </tr>
 {% if needs_cart_code and cart_code %}

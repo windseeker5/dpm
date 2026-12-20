@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import func, text
 
 from models import Activity, ActivitySlot, EmailLog, Expense, Passport, PassportType, Redemption, Signup, SlotBooking, User, db
+from utils import local_now
 from wayne.types import SkillDefinition, SkillResult
 from .helpers import MAX_ROWS, activity_filter, activity_label, date_bounds, money, period_label, rows_from
 
@@ -408,7 +409,7 @@ def session_no_shows(args, language):
         .filter(
             SlotBooking.status == "confirmed",
             SlotBooking.attended_dt.is_(None),
-            ActivitySlot.starts_at < datetime.now(),
+            ActivitySlot.starts_at < local_now(),
         )
     )
     query = activity_filter(query, Activity.name, activity)

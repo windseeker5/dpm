@@ -1,7 +1,7 @@
 {#
   Base layout for every Minipass transactional email.
 
-  All seven emails extend this file and fill {% block content %}. `accent` still exists as a
+  Every email extends this file and fills {% block content %}. `accent` still exists as a
   child-template `{% set %}` for backward compatibility with templates not yet migrated to the
   Aug 2026 redesign (see components.html), but the redesigned layout no longer renders it
   anywhere — see DESIGN NOTES.
@@ -94,7 +94,7 @@
              can customize to anything, including an emoji, which collides with the headline
              right below it at 11px — a real activity's "Votre passeport pour le 🏒 est prêt !"
              caught this during testing. #}
-          {{ photo_band(hero_image_url, photo_eyebrow, activity_name, is_photo=hero_is_photo | default(True)) }}
+          {{ photo_band(hero_image_url, photo_eyebrow, photo_headline | default(activity_name), is_photo=hero_is_photo | default(True), subline=photo_subline | default('')) }}
 
           {# Org identity — plain, no card. The customer signed up with this business, not
              with Minipass, so the owner's brand leads and the platform stays in the footer. #}

@@ -47,130 +47,6 @@
         }
     }
     
-    // Enhanced form validation
-    function validateEmailTemplateForm(formData, templateType) {
-        const errors = [];
-        
-        // Check required fields
-        const subject = formData.get(`${templateType}_subject`);
-        const title = formData.get(`${templateType}_title`);
-        
-        if (!subject || subject.trim().length === 0) {
-            errors.push('Email subject is required');
-        }
-        
-        if (!title || title.trim().length === 0) {
-            errors.push('Email title is required');
-        }
-        
-        // Check for reasonable length limits
-        if (subject && subject.length > 200) {
-            errors.push('Email subject is too long (max 200 characters)');
-        }
-        
-        return errors;
-    }
-    
-    // Enhanced save functionality with better error handling
-    async function saveTemplateEnhanced(templateType) {
-        console.log('💾 Saving template:', templateType);
-        
-        try {
-            const formData = new FormData();
-            formData.append('csrf_token', document.querySelector('input[name="csrf_token"]')?.value || '');
-            formData.append('single_template', templateType);
-            
-            // Get field values with fallbacks
-            const subjectInput = document.querySelector(`#modal_${templateType}_subject`);
-            const titleInput = document.querySelector(`#modal_${templateType}_title`);
-            
-            if (subjectInput) formData.append(`${templateType}_subject`, subjectInput.value);
-            if (titleInput) formData.append(`${templateType}_title`, titleInput.value);
-            
-            // Get TinyMCE content with error handling
-            if (typeof tinymce !== 'undefined') {
-                const introEditor = tinymce.get(`modal_${templateType}_intro_text`);
-                const conclusionEditor = tinymce.get(`modal_${templateType}_conclusion_text`);
-                
-                if (introEditor) {
-                    formData.append(`${templateType}_intro_text`, introEditor.getContent());
-                } else {
-                    // Fallback to textarea value
-                    const introTextarea = document.querySelector(`#modal_${templateType}_intro_text`);
-                    if (introTextarea) formData.append(`${templateType}_intro_text`, introTextarea.value);
-                }
-                
-                if (conclusionEditor) {
-                    formData.append(`${templateType}_conclusion_text`, conclusionEditor.getContent());
-                } else {
-                    // Fallback to textarea value
-                    const conclusionTextarea = document.querySelector(`#modal_${templateType}_conclusion_text`);
-                    if (conclusionTextarea) formData.append(`${templateType}_conclusion_text`, conclusionTextarea.value);
-                }
-            }
-            
-            // Get file inputs
-            const heroImageInput = document.querySelector(`#modal_${templateType}_hero_image`);
-            const ownerLogoInput = document.querySelector(`#modal_${templateType}_owner_logo`);
-            
-            if (heroImageInput?.files[0]) {
-                formData.append(`${templateType}_hero_image`, heroImageInput.files[0]);
-            }
-            if (ownerLogoInput?.files[0]) {
-                formData.append(`${templateType}_owner_logo`, ownerLogoInput.files[0]);
-            }
-            
-            // Validate before sending
-            const errors = validateEmailTemplateForm(formData, templateType);
-            if (errors.length > 0) {
-                alert('Please fix the following errors:\n' + errors.join('\n'));
-                return false;
-            }
-            
-            // Show loading state
-            const saveBtn = document.querySelector('#saveTemplateChanges');
-            const originalText = saveBtn.innerHTML;
-            saveBtn.innerHTML = '<i class="ti ti-loader-2 me-2"></i>Saving...';
-            saveBtn.disabled = true;
-            
-            // Send request
-            const response = await fetch(`/activity/${window.currentActivityId}/email-templates/save`, {
-                method: 'POST',
-                body: formData
-            });
-            
-            const result = await response.json();
-            
-            // Restore button state
-            saveBtn.innerHTML = originalText;
-            saveBtn.disabled = false;
-            
-            if (result.success) {
-                console.log('✅ Template saved successfully');
-                
-                // Show success message
-                const successMsg = document.createElement('div');
-                successMsg.className = 'alert alert-success';
-                successMsg.innerHTML = '<i class="ti ti-check me-2"></i>Template saved successfully!';
-                
-                const modalBody = document.querySelector('#customizeModal .modal-body');
-                modalBody.insertBefore(successMsg, modalBody.firstChild);
-                
-                // Remove success message after 3 seconds
-                setTimeout(() => successMsg.remove(), 3000);
-                
-                return true;
-            } else {
-                throw new Error(result.message || 'Save failed');
-            }
-            
-        } catch (error) {
-            console.error('❌ Save failed:', error);
-            alert('Error saving template: ' + error.message);
-            return false;
-        }
-    }
-    
     // Enhanced preview functionality
     async function previewTemplateEnhanced(templateType) {
         console.log('👁️ Previewing template:', templateType);
@@ -285,16 +161,10 @@
                 }
             }
             
-            // Enhanced save button
-            if (e.target.id === 'saveTemplateChanges') {
-                e.preventDefault();
-                const activeSection = document.querySelector('.template-form-section[data-template]');
-                if (activeSection) {
-                    const templateType = activeSection.dataset.template;
-                    saveTemplateEnhanced(templateType);
-                }
-            }
-            
+            // Saving is handled only by the inline script in email_template_customization.html.
+            // A second handler here sent its own save on the same click, without the message or
+            // the QR choice; when it finished last, the admin's text was lost.
+
             // Enhanced preview button - DISABLED to prevent duplicate event firing
             // The inline script in email_template_customization.html handles preview
             // Keeping this commented out to avoid double tab opening bug

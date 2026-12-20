@@ -296,7 +296,7 @@
       found in other tabs" beneath the description (the count itself is
       page-specific business logic to compute; this only standardizes the message)
 #}
-{% macro table_empty_state(icon="ti-inbox", icon_color="#6c757d", title="No results", description=none, action_label=none, action_url=none, other_matches_count=none) %}
+{% macro table_empty_state(icon="ti-inbox", icon_color="var(--mp-muted-foreground)", title="No results", description=none, action_label=none, action_url=none, other_matches_count=none) %}
 <div class="mp-table-empty-state text-center py-5">
   <div class="mb-3">
     <i class="ti {{ icon }}" style="font-size: 48px; color: {{ icon_color }};"></i>

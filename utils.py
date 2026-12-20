@@ -615,9 +615,15 @@ def max_passports_that_fit(remaining_capacity, passport_type):
 #                                        and the <input type="datetime-local"> fields)
 #   everything else (*_dt, held_until) -> UTC
 # SQLite has no timezone type, so aware datetimes are persisted with tzinfo dropped and read
-# back naive. Always compare UTC columns against _utc_naive_now(), never datetime.now().
+# back naive. Always compare UTC columns against _utc_naive_now(), and session times against
+# local_now(). Never datetime.now(): the customer containers run in UTC, 4-5 hours ahead.
 
-SLOT_HOLD_HOURS_DEFAULT = 72        # Interac + admin approval can genuinely take days
+def local_now():
+    """Naive Quebec wall-clock time, whatever the server's timezone. Same clock as starts_at."""
+    return utc_to_local(datetime.now(timezone.utc)).replace(tzinfo=None)
+
+
+SLOT_HOLD_HOURS_DEFAULT = 24        # suggested when an admin turns on "Free unpaid spots"
 SLOT_HOLD_HOURS_STRIPE = 2          # Checkout abandonment is near-instant
 
 _FR_MONTHS = {
@@ -652,17 +658,78 @@ def format_local_datetime_label(dt, include_year=False, include_weekday=True):
     return f"{label} à {dt.hour} h {dt.minute:02d}"
 
 
-def format_slot_label(slot, include_weekday=True):
-    """Human label for a slot, e.g. 'samedi 14 juillet à 11 h 00'."""
+def format_slot_place(slot):
+    """Where a session is played, e.g. 'Centre sportif Exemple, terrain 3'. "" when not set."""
+    location = (getattr(slot, "location", "") or "").strip()
+    court = (getattr(slot, "court", "") or "").strip()
+    if court:
+        # "3" needs the word; "Terrain 3" or "Court central" already says what it is.
+        if len(court) <= 3:
+            court = f"terrain {court}"
+        elif location and court.lower().startswith("terrain"):
+            court = court[0].lower() + court[1:]
+    return ", ".join(part for part in (location, court) if part)
+
+
+def format_slot_label(slot, include_weekday=True, include_place=True):
+    """Human label for a slot, e.g. 'samedi 14 juillet à 11 h 00, Centre Exemple, terrain 3'.
+
+    The place is part of the label because two sessions can share a start time; without it
+    they would read the same in every list. Sessions with no place read as they always did.
+    """
     if slot is None or slot.starts_at is None:
         return ""
-    if slot.label:
-        return slot.label
-    return format_local_datetime_label(slot.starts_at, include_weekday=include_weekday)
+    label = slot.label or format_local_datetime_label(slot.starts_at, include_weekday=include_weekday)
+    place = format_slot_place(slot) if include_place else ""
+    return f"{label}, {place}" if place else label
+
+
+def clean_session_text(value, max_length):
+    """One tidy line from an admin's place/court field. Line breaks must go: the place can be
+    used in an email subject, where one would break the message headers."""
+    return " ".join(str(value or "").split())[:max_length]
+
+
+SLOT_CANCEL_HOURS_DEFAULT = 24
+
+
+def get_slot_cancel_hours():
+    """Cancel at least this long before a session and the présence goes back on the passport."""
+    try:
+        setting = Setting.query.filter_by(key="SLOT_CANCEL_HOURS").first()
+        if setting and setting.value:
+            hours = int(str(setting.value).strip())
+            if hours >= 0:
+                return hours
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return SLOT_CANCEL_HOURS_DEFAULT
+
+
+def slot_cancel_deadline(slot):
+    """Last moment (naive LOCAL, like starts_at) a player can cancel and keep the présence."""
+    return slot.starts_at - timedelta(hours=get_slot_cancel_hours())
+
+
+def has_booking_at_same_time(slot, passport_id):
+    """True if this passport already holds a seat in another session starting at the same moment
+    (the second court)."""
+    from models import ActivitySlot, SlotBooking
+
+    return db.session.query(SlotBooking.id).join(
+        ActivitySlot, ActivitySlot.id == SlotBooking.slot_id
+    ).filter(
+        SlotBooking.passport_id == passport_id,
+        SlotBooking.status.in_(("held", "confirmed")),
+        ActivitySlot.status == "active",
+        ActivitySlot.activity_id == slot.activity_id,
+        ActivitySlot.starts_at == slot.starts_at,
+        ActivitySlot.id != slot.id,
+    ).first() is not None
 
 
 def get_slot_hold_hours():
-    """How long an unpaid signup holds its seat (Interac path). Tunable without a deploy."""
+    """Hours suggested when an admin turns on "Free unpaid spots" (Activity.unpaid_hold_hours)."""
     try:
         setting = Setting.query.filter_by(key="SLOT_HOLD_HOURS").first()
         if setting and setting.value:
@@ -688,7 +755,7 @@ def get_available_slots(activity_id, include_full=True, include_past=False):
     )
     if not include_past:
         # starts_at is naive LOCAL, so compare against naive local now.
-        query = query.filter(ActivitySlot.starts_at >= datetime.now())
+        query = query.filter(ActivitySlot.starts_at >= local_now())
 
     slots = query.order_by(ActivitySlot.starts_at.asc()).all()
     if not include_full:
@@ -732,7 +799,7 @@ def _release_slot_seat(slot_id):
     """), {"slot_id": slot_id})
 
 
-def release_slot_booking(booking_id, reason, refund_credit=True):
+def release_slot_booking(booking_id, reason, refund_credit=True, unless_attended=False):
     """Cancel a booking, free its seat, and refund the credit if one was consumed.
 
     Safe to call concurrently and repeatedly: the booking's status transition is the mutex,
@@ -740,6 +807,9 @@ def release_slot_booking(booking_id, reason, refund_credit=True):
 
     A booking already in 'expired' was counter-decremented by the sweeper, so moving it to
     'cancelled' must NOT decrement again.
+
+    unless_attended=True leaves a booking alone once the player is checked in, even if that
+    happened a moment ago: the présence was used, so it must not go back.
 
     Does not commit; the caller owns the transaction.
     Returns True if this call performed the cancellation.
@@ -759,11 +829,12 @@ def release_slot_booking(booking_id, reason, refund_credit=True):
     params = {"bid": booking_id, "now": now, "reason": (reason or "")[:50]}
 
     # Live booking: win the mutex, then free the seat.
-    rc_live = db.session.execute(_sql_text("""
+    guard = " AND attended_dt IS NULL" if unless_attended else ""
+    rc_live = db.session.execute(_sql_text(f"""
         UPDATE slot_booking
            SET status='cancelled', cancelled_dt=:now, cancelled_reason=:reason,
                credit_consumed=0
-         WHERE id=:bid AND status IN ('held','confirmed')
+         WHERE id=:bid AND status IN ('held','confirmed'){guard}
     """), params).rowcount
 
     if rc_live == 1:
@@ -788,6 +859,61 @@ def release_slot_booking(booking_id, reason, refund_credit=True):
 
     db.session.expire(booking)
     return True
+
+
+def book_session_for_passport(slot, passport):
+    """Book one seat and take one présence, all or nothing. Commits.
+
+    Returns (booking, None), or (None, reason) with reason one of 'past', 'already_booked',
+    'same_time', 'full', 'no_credit'.
+    """
+    from sqlalchemy import text as _sql_text
+    from sqlalchemy.exc import IntegrityError
+    from models import SlotBooking
+
+    # starts_at is naive LOCAL wall-clock: compare against local_now().
+    if slot.starts_at < local_now():
+        return None, "past"
+    # The partial unique index would reject a second seat anyway; this gives a clear message.
+    if SlotBooking.query.filter(
+        SlotBooking.passport_id == passport.id,
+        SlotBooking.slot_id == slot.id,
+        SlotBooking.status.in_(("held", "confirmed")),
+    ).first():
+        return None, "already_booked"
+    if has_booking_at_same_time(slot, passport.id):
+        return None, "same_time"
+
+    if not claim_slot_seat(slot.id):
+        db.session.rollback()
+        return None, "full"
+    # Again, now that claiming the seat holds the write lock: the other court may have been
+    # booked by a second request since the check above.
+    if has_booking_at_same_time(slot, passport.id):
+        db.session.rollback()
+        return None, "same_time"
+
+    # The présence is taken at booking time; cancelling early enough gives it back.
+    took_credit = db.session.execute(_sql_text(
+        "UPDATE passport SET uses_remaining = uses_remaining - 1 "
+        "WHERE id = :pid AND uses_remaining > 0"
+    ), {"pid": passport.id}).rowcount
+    if took_credit != 1:
+        db.session.rollback()
+        return None, "no_credit"
+
+    booking = SlotBooking(
+        slot_id=slot.id, activity_id=slot.activity_id, user_id=passport.user_id,
+        passport_id=passport.id, status="confirmed", credit_consumed=True,
+        confirmed_dt=_utc_naive_now(),
+    )
+    db.session.add(booking)
+    try:
+        db.session.commit()
+    except IntegrityError:      # a double click: the other request booked it
+        db.session.rollback()
+        return None, "already_booked"
+    return booking, None
 
 
 def _expire_orm(passport_id):
@@ -884,8 +1010,24 @@ def attach_slot_booking_to_passport(signup, passport, actor="system"):
         return "no_booking"
 
 
+def pay_before_label(signups):
+    """"20 décembre à 18 h 15": the limit to pay before the spot is freed, for the signup emails.
+    "" when nothing will be freed. Several signups in one order: the earliest limit."""
+    limits = []
+    for signup in signups:
+        booking = signup.slot_booking
+        if (booking and booking.status == "held" and booking.held_until and booking.slot
+                and signup.payment_method != "stripe"):
+            limit = utc_to_local(booking.held_until).replace(tzinfo=None)
+            limits.append(min(limit, booking.slot.starts_at))
+    return format_local_datetime_label(min(limits), include_weekday=False) if limits else ""
+
+
 def expire_stale_slot_holds(app=None):
     """Release seats whose hold has lapsed. Runs on the existing APScheduler.
+
+    An abandoned card checkout always lapses, silently. An unpaid Interac signup lapses only if
+    the activity frees unpaid spots, and the player gets an email. A paid one never does.
 
     'expired' is deliberately distinct from 'cancelled': a late e-transfer can still
     re-claim an expired seat (see attach_slot_booking_to_passport), whereas cancelled is
@@ -894,7 +1036,7 @@ def expire_stale_slot_holds(app=None):
     Returns the number of holds expired.
     """
     from sqlalchemy import text as _sql_text
-    from models import SlotBooking, Signup
+    from models import SlotBooking
 
     def _run():
         now = _utc_naive_now()
@@ -905,7 +1047,18 @@ def expire_stale_slot_holds(app=None):
         ).all()
 
         expired_count = 0
+        to_email = []
         for booking in stale:
+            signup = booking.signup
+            by_card = bool(signup and signup.payment_method == "stripe")
+            if signup and signup.paid:
+                continue
+            if not by_card:
+                activity = booking.slot.activity
+                if not activity.unpaid_hold_hours:
+                    continue                  # switched off since this signup
+                if not (signup and (signup.cart_order_id or activity.workflow_type == "payment_first")):
+                    continue                  # waiting for an approval, not for a payment
             rc = db.session.execute(_sql_text("""
                 UPDATE slot_booking SET status='expired' WHERE id=:bid AND status='held'
             """), {"bid": booking.id}).rowcount
@@ -913,15 +1066,15 @@ def expire_stale_slot_holds(app=None):
                 continue                      # another worker beat us to it
             _release_slot_seat(booking.slot_id)
             expired_count += 1
-
-            if booking.signup_id:
-                signup = Signup.query.get(booking.signup_id)
-                if signup and signup.status in ("pending", "stripe_processing"):
-                    signup.status = "cancelled"
+            if not by_card and booking.slot.starts_at > local_now():
+                to_email.append(booking.id)
+            if signup and signup.status in ("pending", "stripe_processing"):
+                signup.status = "cancelled"
 
         if expired_count:
             db.session.commit()
             logging.info("Expired %s stale slot hold(s).", expired_count)
+            _send_session_emails("sessionCancelled", to_email, unpaid=True)
         return expired_count
 
     try:
@@ -950,7 +1103,7 @@ def find_booking_to_fulfil(passport):
                           as Minipass has always behaved.
 
     ⚠️ slot.starts_at is NAIVE LOCAL wall-clock (see models.py). Compare it with
-    datetime.now(), never datetime.now(timezone.utc) — mixing them shifts every session
+    local_now(), never datetime.now(timezone.utc) — mixing them shifts every session
     by the UTC offset and would silently match the wrong day.
 
     Note bookings with passport_id IS NULL (handoff failed) are invisible here; the admin
@@ -965,7 +1118,7 @@ def find_booking_to_fulfil(passport):
         if not activity or not getattr(activity, "uses_scheduling", False):
             return None
 
-        now_local = datetime.now()
+        now_local = local_now()
         day_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
         day_end = day_start + timedelta(days=1)
 
@@ -1050,7 +1203,7 @@ def _get_booked_slot_labels(passport):
         # showing as their Prochaine séance in the email while the passport page — which does
         # reject attended — named the next real one. The two must agree.
         upcoming = [b for b in bookings
-                    if b.slot and b.slot.starts_at >= datetime.now()
+                    if b.slot and b.slot.starts_at >= local_now()
                     and not b.attended_dt]
         upcoming.sort(key=lambda b: b.slot.starts_at)
         return [format_slot_label(b.slot) for b in upcoming]
@@ -1673,7 +1826,7 @@ def create_signup_and_user(*, buyer_name, buyer_email, buyer_phone, activity,
             ).first()
             if chosen_slot is None:
                 return None, f"Cette séance de « {activity.name} » n'est plus disponible. Choisissez-en une autre."
-            if chosen_slot.starts_at < datetime.now():
+            if chosen_slot.starts_at < local_now():
                 return None, f"Cette séance de « {activity.name} » est déjà passée. Choisissez-en une autre."
 
     # passport_type_id comes straight from the public form, and it sets the price. It must be an
@@ -1726,15 +1879,20 @@ def create_signup_and_user(*, buyer_name, buyer_email, buyer_phone, activity,
     if chosen_slot is not None:
         if not claim_slot_seat(chosen_slot.id):
             return None, f"That session for “{activity.name}” was just filled. Please choose another."
-        hold_hours = (SLOT_HOLD_HOURS_STRIPE if payment_method == "stripe"
-                      else get_slot_hold_hours())
+        # An abandoned card checkout always lapses. Interac only when the activity frees unpaid
+        # spots AND the buyer was asked to pay now: not while they wait for an approval.
+        asked_to_pay = requested_amount > 0 and (cart_order_id or activity.workflow_type == "payment_first")
+        if payment_method == "stripe":
+            hold_hours = SLOT_HOLD_HOURS_STRIPE
+        else:
+            hold_hours = activity.unpaid_hold_hours if asked_to_pay else None
         db.session.add(SlotBooking(
             slot_id=chosen_slot.id,
             activity_id=activity.id,
             user_id=user.id,
             signup_id=signup_record.id,
             status="held",
-            held_until=datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=hold_hours),
+            held_until=_utc_naive_now() + timedelta(hours=hold_hours) if hold_hours else None,
         ))
 
     return signup_record, None
@@ -2110,30 +2268,22 @@ def get_kpi_data(activity_id=None, period='7d'):
         dict: KPI data with current values, previous values, changes, and trends
     """
     from datetime import datetime, timedelta, timezone
-    from models import Passport, Signup, Income, Redemption, EmailLog, db
+    from models import Passport, Redemption, EmailLog, db
     from flask import current_app
-    from sqlalchemy import func, and_, or_
+    from sqlalchemy import func
     
     with current_app.app_context():
         now = datetime.now(timezone.utc)
         
-        # Define time ranges.
-        # 7d/30d count back N-1 days so the window is exactly the N days the sparkline draws
-        # (its buckets run from now-(N-1) through today inclusive). Counting back a full N days
-        # covered N+1 days, so the headline silently included one day the chart did not — worth
-        # $100 of difference on real data.
-        if period == '7d':
-            current_start = now - timedelta(days=6)
-            prev_start = now - timedelta(days=13)
-            prev_end = now - timedelta(days=7)
-        elif period == '30d':
-            current_start = now - timedelta(days=29)
-            prev_start = now - timedelta(days=59)
-            prev_end = now - timedelta(days=30)
-        elif period == '90d':
-            current_start = now - timedelta(days=90)
-            prev_start = now - timedelta(days=180)
-            prev_end = now - timedelta(days=90)
+        # Define time ranges: N whole days, from midnight, today included. The big number and the
+        # little chart of every card both start from current_start. When the chart had its own
+        # start, at the current time of day, it missed what came in earlier on that first day.
+        today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        if period in ('7d', '30d', '90d'):
+            days = int(period[:-1])
+            current_start = today - timedelta(days=days - 1)
+            prev_start = current_start - timedelta(days=days)
+            prev_end = current_start - timedelta(microseconds=1)      # end of the day before
         elif period == 'fy':
             # Fiscal year period
             current_start, current_end_fy = get_fiscal_year_range()
@@ -2160,17 +2310,9 @@ def get_kpi_data(activity_id=None, period='7d'):
             if activity_id:
                 query = query.filter(Passport.activity_id == activity_id)
             return query
-            
-            
-        def get_base_income_query():
-            query = Income.query
-            if activity_id:
-                query = query.filter(Income.activity_id == activity_id)
-            return query
-        
+
         # KPI 1: Revenue - Using SQL views for consistency with Financial Report
         from sqlalchemy import text
-        from models import Activity
 
         # Read the DETAIL view with exact dates, not the summary view by whole months. The
         # summary is month-grained, so "last 30 days" used to widen to every month the window
@@ -2184,12 +2326,14 @@ def get_kpi_data(activity_id=None, period='7d'):
             WHERE transaction_type = 'Income'
               AND payment_status = 'Paid'
               AND transaction_date >= :start_date
-              AND transaction_date <= :end_date
+              AND transaction_date < :end_date
         """
-        params = {
-            'start_date': current_start.strftime('%Y-%m-%d'),
-            'end_date': current_end.strftime('%Y-%m-%d 23:59:59'),
-        }
+        def whole_days(first, last):
+            """From midnight on the first day up to, not including, the midnight that ends the last."""
+            return {'start_date': first.strftime('%Y-%m-%d'),
+                    'end_date': (last + timedelta(days=1)).strftime('%Y-%m-%d')}
+
+        params = whole_days(current_start, current_end)
 
         # Filter on activity_id, not the activity name: names are not unique, so filtering by
         # name silently merges two same-named activities into one KPI figure.
@@ -2203,10 +2347,7 @@ def get_kpi_data(activity_id=None, period='7d'):
 
         # Previous period revenue (if not 'all')
         if period != 'all':
-            prev_params = {
-                'start_date': prev_start.strftime('%Y-%m-%d'),
-                'end_date': prev_end.strftime('%Y-%m-%d 23:59:59'),
-            }
+            prev_params = whole_days(prev_start, prev_end)
             if activity_id:
                 prev_params['activity_id'] = activity_id
 
@@ -2358,27 +2499,20 @@ def get_kpi_data(activity_id=None, period='7d'):
         # days" — otherwise 90d/fy/all render an identical chart that has
         # no relation to their (much larger) totals. Longer spans use a
         # coarser bucket so the bar count stays readable.
-        if period == '7d':
-            trend_window_start = now - timedelta(days=6)  # 7 buckets incl. today
-            trend_granularity = 'day'
-        elif period == '30d':
-            trend_window_start = now - timedelta(days=29)  # 30 buckets incl. today
-            trend_granularity = 'day'
-        elif period == '90d':
-            trend_window_start = now - timedelta(days=90)
-            trend_granularity = 'week'
-        elif period == 'fy':
-            trend_window_start = current_start  # fiscal year start
-            trend_granularity = 'month'
-        else:  # 'all'
-            trend_granularity = 'month'
+        trend_granularity = {'7d': 'day', '30d': 'day', '90d': 'week'}.get(period, 'month')
+        trend_window_start = current_start
+        if period == 'all':     # the chart starts at the first thing that happened
             earliest_candidates = []
             passport_min = get_base_passport_query().with_entities(func.min(Passport.created_dt)).scalar()
             if passport_min:
                 earliest_candidates.append(passport_min)
-            income_min = get_base_income_query().with_entities(func.min(Income.date)).scalar()
-            if income_min:
-                earliest_candidates.append(income_min)
+            revenue_min = db.session.execute(text(
+                "SELECT MIN(DATE(transaction_date)) FROM monthly_transactions_detail "
+                "WHERE transaction_type = 'Income' AND payment_status = 'Paid'"
+                + (" AND activity_id = :activity_id" if activity_id else "")
+            ), {'activity_id': activity_id} if activity_id else {}).scalar()
+            if revenue_min:
+                earliest_candidates.append(datetime.strptime(revenue_min, '%Y-%m-%d'))
             redemption_min_query = db.session.query(func.min(Redemption.date_used)).join(Passport)
             if activity_id:
                 redemption_min_query = redemption_min_query.filter(Passport.activity_id == activity_id)
@@ -2445,17 +2579,15 @@ def get_kpi_data(activity_id=None, period='7d'):
             #
             # The summary view is month-grained, so the trend has to come from the detail view,
             # which carries a real transaction_date.
-            from sqlalchemy import text
-
             trend_sql = """
                 SELECT DATE(transaction_date) AS day, SUM(amount) AS revenue
                 FROM monthly_transactions_detail
                 WHERE transaction_type = 'Income'
                   AND payment_status = 'Paid'
-                  AND transaction_date >= :window_start
-                  AND transaction_date <= :now
+                  AND transaction_date >= :start_date
+                  AND transaction_date < :end_date
             """
-            params = {'window_start': window_start, 'now': now}
+            params = whole_days(window_start, now)      # the very dates the headline number uses
             if activity_id:
                 # activity_id, not the activity name — names are not unique.
                 trend_sql += " AND activity_id = :activity_id"
@@ -4277,7 +4409,7 @@ def get_all_activity_logs():
 
 # Templates whose layout renders no QR code, so no CID part should be attached for them.
 # Keep in step with show_qr=False in the corresponding templates/email/<name>.html.
-NO_QR_TEMPLATES = {'latePayment'}
+NO_QR_TEMPLATES = {'latePayment', 'sessionCancelled'}
 
 # QR module box size for the email pass block: 33 modules (version 2 + border) * 5px = 165px,
 # matching the qr_block() display size exactly so no client has to rescale the PNG (rescaling a
@@ -4285,11 +4417,22 @@ NO_QR_TEMPLATES = {'latePayment'}
 # the image-rendering:pixelated CSS that would otherwise mask it).
 EMAIL_QR_BOX_SIZE = 5
 
-# The seven transactional email types, named as they appear in Activity.email_templates.
+# The emails about one booked session. Only sent for activities with uses_scheduling.
+# The names are what the admin sees in the email editor.
+SESSION_EMAIL_NAMES = {
+    'sessionBooked': 'Session Booked',
+    'sessionCancelled': 'Session Cancelled',
+    'sessionReminder': 'Session Reminder',
+    'sessionMoved': 'Session Place Changed',
+}
+SESSION_EMAIL_TYPES = set(SESSION_EMAIL_NAMES)
+
+# Every transactional email type, named as it appears in Activity.email_templates. A type that
+# is missing here cannot be customized, and send_email() would label it as bulk mail.
 EMAIL_TEMPLATE_TYPES = {
     'newPass', 'paymentReceived', 'latePayment', 'redeemPass',
     'signup', 'signup_payment_first', 'survey_invitation',
-}
+} | SESSION_EMAIL_TYPES
 
 
 def template_key(template_name: str) -> str:
@@ -4543,7 +4686,8 @@ def send_email(subject, to_email, template_name=None, context=None, inline_image
         msg["X-Priority"] = "1"
         msg["Importance"] = "high"
     else:
-        is_transactional = template_name and ('survey' in template_name or 'Pass' in template_name or 'payment' in template_name or 'signup' in template_name or 'announcement' in template_name)
+        is_transactional = template_name and ('survey' in template_name or 'Pass' in template_name or 'payment' in template_name or 'signup' in template_name or 'announcement' in template_name
+                                             or template_key(template_name) in SESSION_EMAIL_TYPES)
         if is_transactional:
             msg["Precedence"] = "normal"  # Transactional email
             msg["X-Priority"] = "3"  # Normal priority (1=high, 3=normal, 5=low)
@@ -5057,6 +5201,7 @@ def cart_line_detail(line, money=_fr_money):
     order confirmation page so both always describe a line the same way.
 
       activity pass: "Don à la FLHGI · 1 × 25,00 $"  /  "Drop-in · 4 séances · 1 × 50,00 $"
+                     (the booked session comes first, when there is one)
       product:       "Taille XL · 1 × 65,00 $"
     """
     parts = []
@@ -5066,6 +5211,9 @@ def cart_line_detail(line, money=_fr_money):
         qty = line.quantity or 1
         unit = line.unit_price if line.unit_price is not None else (line.amount or 0) / qty
     else:  # an activity pass (Signup)
+        booking = getattr(line, "slot_booking", None)
+        if booking and booking.slot and booking.status in ("held", "confirmed"):
+            parts.append(format_slot_label(booking.slot))
         pt = line.passport_type
         if pt:
             parts.append(pt.name)
@@ -5231,6 +5379,7 @@ def notify_cart_order_event(app, *, cart_order, event_type):
         "total_amount": cart_order.total_amount,
         "payment_method": cart_order.payment_method,
         "payment_email": payment_email,
+        "pay_before": pay_before_label(cart_order.signups),
         # A cart can hold products, activity passports, or both. The "what happens
         # next" copy has to name only what the buyer actually bought — saying "tout
         # passeport d'activité a été envoyé" on a T-shirt-only order tells them to
@@ -5352,6 +5501,7 @@ def notify_signup_event(app, *, signup, activity, timestamp=None):
         "title": title,
         "admin_message": admin_message,
         "logo_url": "/static/minipass_logo.png",
+        "next_session": get_signup_session_data(signup),
         # CRITICAL: Flag to prevent send_email_async from re-applying get_email_context()
         "_skip_email_context": True
     }
@@ -5375,6 +5525,7 @@ def notify_signup_event(app, *, signup, activity, timestamp=None):
         context['needs_signup_code'] = base_context['needs_signup_code']
         context['signup_code'] = base_context['signup_code']
         context['requested_amount'] = base_context['requested_amount']
+        context['pay_before'] = pay_before_label([signup])
 
     # One send. This used to branch on whether a compiled template existed on disk, and with
     # templates/email_templates/ gone that check would always have failed into a fallback that
@@ -5415,7 +5566,6 @@ def send_survey_invitation_email(app, passport, survey, response, question_count
     """
     from utils import get_email_context, get_setting, send_email_async
     from flask import url_for
-    from jinja2 import Template as JinjaTemplate
 
     survey_url = url_for('take_survey', survey_token=survey.survey_token,
                           _external=True) + f"?token={response.response_token}"
@@ -5441,27 +5591,10 @@ def send_survey_invitation_email(app, passport, survey, response, question_count
 
     email_context = get_email_context(survey.activity, 'survey_invitation', base_context)
 
-    render_context = {
-        'user_name': passport.user.name or 'Participant',
-        'activity_name': survey.activity.name,
-        'activity': survey.activity,
-        'survey_name': survey.name,
-        'survey_url': survey_url,
-        'question_count': question_count,
-        'organization_name': get_setting('ORG_NAME', 'minipass'),
-        'organization_address': get_setting('ORG_ADDRESS', ''),
-        'support_email': get_setting('SUPPORT_EMAIL', 'support@minipass.me'),
-    }
-
-    # French fallbacks: these only fire if config/email_defaults.json fails to load, and
-    # an English heading on an otherwise French email is worse than a plain one.
-    subject_template = email_context.get('subject', f"Votre avis sur {survey.name}")
-    title_template = email_context.get('title', 'Votre avis compte')
-    admin_message_template = email_context.get('admin_message', '<p>Vous avez participé à cette activité. Un court formulaire nous aide à améliorer l\'expérience.</p><p>Merci du temps que vous y consacrez.</p>')
-
-    subject = JinjaTemplate(subject_template).render(**render_context)
-    rendered_title = JinjaTemplate(title_template).render(**render_context)
-    rendered_admin_message = JinjaTemplate(admin_message_template).render(**render_context)
+    # Already rendered by get_email_context(): once is enough.
+    subject = email_context['subject']
+    rendered_title = email_context['title']
+    rendered_admin_message = email_context['admin_message']
 
     context = {
         'user_name': passport.user.name or 'Participant',
@@ -5569,6 +5702,8 @@ def _build_pass_event_email(event_type, pass_data, activity, admin_email=None, t
         "pass_url": _get_pass_url(pass_data),
         "uses_scheduling": bool(activity and getattr(activity, "uses_scheduling", False)),
         "booked_slots": _get_booked_slot_labels(pass_data),
+        # Set only when a session is booked: it puts the date and place at the top.
+        "next_session": get_next_session_data(pass_data) if template_type in ('newPass', 'paymentReceived') else None,
         "history_rows": _build_history_rows(
             get_pass_history_data(pass_data.pass_code, fallback_admin_email=admin_email)
         ),
@@ -5757,6 +5892,426 @@ def close_out_passport(app, passport, admin_email):
         admin_email=admin_email,
     )
     return True
+
+
+# ================================
+# 📅 SESSION EMAILS
+# ================================
+
+def session_note(template_type, cancel_before="", refunded=False, late=False, unpaid=False):
+    """The one sentence that depends on the situation: {{ session_note }} in the admin's text.
+    Written here so the text box holds no {% if %} an admin could break while editing."""
+    if template_type == 'sessionCancelled':
+        if unpaid:
+            return "Nous n'avons pas reçu votre paiement à temps : votre place a été libérée."
+        if refunded:
+            return ("Votre présence est remise sur votre passeport : "
+                    "vous pouvez la réutiliser pour une autre séance.")
+        if late:
+            return (f"Comme l'annulation a été faite moins de {get_slot_cancel_hours()} heures avant, "
+                    "la présence n'est pas remise sur votre passeport.")
+        return ""
+    if template_type in ('sessionBooked', 'sessionReminder') and cancel_before:
+        return (f"Un empêchement? Annulez avant {cancel_before} : "
+                "votre présence sera remise sur votre passeport.")
+    return ""
+
+
+def session_email_data(booking, old_place=""):
+    """Everything the session emails print about one booking, as a plain dict."""
+    slot = booking.slot
+    now = local_now()
+    date = format_slot_label(slot, include_place=False)
+    deadline = slot_cancel_deadline(slot)
+    open_for_cancel = deadline > now
+
+    cancel_before = ""
+    if open_for_cancel:
+        cancel_before = f"{deadline.hour} h {deadline.minute:02d}"
+        if deadline.date() == now.date():
+            cancel_before += " ce soir" if deadline.hour >= 17 else " aujourd'hui"
+        else:
+            cancel_before += f" le {format_local_datetime_label(deadline, include_weekday=False).split(' à ')[0]}"
+
+    base_url = (get_setting('SITE_URL', '') or '').rstrip('/')
+    passport = booking.passport
+    return {
+        "date": date,
+        "headline": date[:1].upper() + date[1:],
+        "time": f"{slot.starts_at.hour} h {slot.starts_at.minute:02d}",
+        "place": format_slot_place(slot),
+        "old_place": old_place,
+        # A link, never an attachment: only the QR may be attached (docs/EMAIL.md).
+        "calendar_url": (f"{base_url}/pass/{passport.pass_code}/session/{booking.id}.ics"
+                         if base_url and passport else ""),
+        "deadline": format_local_datetime_label(deadline, include_weekday=False) if open_for_cancel else "",
+        "cancel_before": cancel_before,
+    }
+
+
+def build_session_ics(booking):
+    """One calendar event (RFC 5545) for a booked session: when, where, and the passport link."""
+    slot = booking.slot
+    eastern = pytz_timezone("America/Toronto")      # starts_at is naive local wall-clock
+
+    def stamp(dt):
+        return eastern.localize(dt).astimezone(utc).strftime("%Y%m%dT%H%M%SZ")
+
+    def text(value):
+        value = " ".join(str(value or "").split())
+        for ch in ("\\", ";", ","):
+            value = value.replace(ch, "\\" + ch)
+        return value
+
+    def fold(line):
+        # Lines are limited to 75 bytes; the rest continues on lines that start with a space.
+        out, current = [], ""
+        for ch in line:
+            if len((current + ch).encode()) > 73:
+                out.append(current)
+                current = " "
+            current += ch
+        return "\r\n".join(out + [current])
+
+    lines = [
+        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//minipass//seances//FR", "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH", "BEGIN:VEVENT",
+        f"UID:seance-{booking.id}-{booking.passport.pass_code}",
+        f"DTSTAMP:{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
+        f"DTSTART:{stamp(slot.starts_at)}",
+        # No end time is asked when a session is created, so an hour is assumed.
+        f"DTEND:{stamp(slot.ends_at or slot.starts_at + timedelta(hours=1))}",
+        f"SUMMARY:{text(slot.activity.name)}",
+    ]
+    place = format_slot_place(slot)
+    if place:
+        lines.append(f"LOCATION:{text(place)}")
+    pass_url = _get_pass_url(booking.passport)
+    if pass_url:
+        lines += [f"DESCRIPTION:{text('Mon passeport : ' + pass_url)}", f"URL:{pass_url}"]
+    lines += ["END:VEVENT", "END:VCALENDAR"]
+    return "\r\n".join(fold(line) for line in lines) + "\r\n"
+
+
+def get_next_session_data(passport):
+    """session_email_data() for the passport's next booked session, or None. Never raises."""
+    from models import ActivitySlot, SlotBooking
+
+    try:
+        activity = getattr(passport, "activity", None)
+        if not activity or not getattr(activity, "uses_scheduling", False) or not getattr(passport, "id", None):
+            return None
+        booking = SlotBooking.query.join(ActivitySlot, ActivitySlot.id == SlotBooking.slot_id).filter(
+            SlotBooking.passport_id == passport.id,
+            SlotBooking.status.in_(("held", "confirmed")),
+            SlotBooking.attended_dt.is_(None),
+            ActivitySlot.starts_at >= local_now(),
+        ).order_by(ActivitySlot.starts_at).first()
+        return session_email_data(booking) if booking else None
+    except Exception as e:
+        logging.warning("Could not resolve the next session for an email: %s", e)
+        return None
+
+
+def get_signup_session_data(signup):
+    """session_email_data() for the session picked at signup, or None. No cancel limit: there is
+    no passport yet, so nothing to cancel from."""
+    booking = signup.slot_booking
+    if not booking or not booking.slot or booking.status not in ("held", "confirmed"):
+        return None
+    return {**session_email_data(booking), "deadline": "", "cancel_before": ""}
+
+
+def sample_session_context(activity, template_type, pass_url=""):
+    """Example session for the editor's preview and test send: the activity's next real session
+    when there is one, so the admin sees their own place. {} for emails that show no session."""
+    from types import SimpleNamespace
+
+    is_session_email = template_type in SESSION_EMAIL_TYPES
+    is_signup = template_type in ('signup', 'signup_payment_first')
+    if not is_session_email and not ((is_signup or template_type in ('newPass', 'paymentReceived'))
+                                     and activity.uses_scheduling):
+        return {}
+
+    slot = next(iter(get_available_slots(activity.id)), None)
+    if slot is None:
+        starts = (local_now() + timedelta(days=3)).replace(hour=18, minute=15, second=0, microsecond=0)
+        slot = SimpleNamespace(starts_at=starts, label=None, location="Centre sportif", court="3")
+    data = session_email_data(SimpleNamespace(id=0, slot=slot, passport=None))
+    if not data["place"]:
+        data["place"] = "Centre sportif, terrain 3"
+    data["calendar_url"] = pass_url
+    if is_signup:
+        data.update(calendar_url="", deadline="", cancel_before="")
+    if not is_session_email:
+        return {"next_session": data}
+
+    if template_type == 'sessionCancelled':
+        data.update(calendar_url="", deadline="", cancel_before="")
+    if template_type == 'sessionMoved':
+        data["old_place"] = "Ancien centre, terrain 1"
+    return {
+        "session": data,
+        "session_date": data["date"],
+        "session_time": data["time"],
+        "session_place": data["place"],
+        "session_old_place": data["old_place"],
+        "cancel_before": data["cancel_before"],
+        "cancel_hours": get_slot_cancel_hours(),
+        "session_refunded": True,
+        "session_late": False,
+        "session_note": session_note(template_type, data["cancel_before"], refunded=True),
+    }
+
+
+def build_session_email(template_type, booking, *, refunded=False, late=False, unpaid=False, old_place=""):
+    """(subject, template, context, images, address) for one session email, with no I/O.
+
+    Same path as _build_pass_event_email(): the activity's own texts are applied by
+    get_email_context(), so an admin customizes these like any other email.
+    """
+    activity = booking.slot.activity
+    passport = booking.passport          # None: signed up, no passport yet
+    user = booking.user
+
+    custom = (activity.email_templates or {}).get(template_type) or {}
+    show_qr_code = bool(passport and template_type not in NO_QR_TEMPLATES
+                        and custom.get('show_qr_code', True))
+    data = session_email_data(booking, old_place=old_place)
+    if template_type == 'sessionCancelled':
+        # Nothing left to put in a calendar or to cancel.
+        data.update(calendar_url="", deadline="", cancel_before="")
+
+    context = get_email_context(activity, template_type, {
+        "pass_data": passport,
+        "activity_name": activity.name,
+        "show_qr_code": show_qr_code,
+        "pass_url": _get_pass_url(passport) if passport else "",
+        "uses_scheduling": True,
+        "user_name": user.name if user else "",
+        "user_email": user.email if user else "",
+        "pass_code": passport.pass_code if passport else None,
+        "session": data,
+        "session_date": data["date"],
+        "session_time": data["time"],
+        "session_place": data["place"],
+        "session_old_place": old_place,
+        "cancel_before": data["cancel_before"],
+        "cancel_hours": get_slot_cancel_hours(),
+        "session_refunded": refunded,
+        "session_late": late,
+        "session_note": session_note(template_type, data["cancel_before"], refunded=refunded,
+                                     late=late, unpaid=unpaid),
+    })
+
+    inline_images = {}
+    if show_qr_code:
+        inline_images["qr_code"] = generate_qr_code_image(passport.pass_code, box_size=EMAIL_QR_BOX_SIZE)
+    return {
+        "subject": context.get("subject", "Notification"),
+        "to_email": user.email if user else None,
+        "template_name": template_type,
+        "context": context,
+        "inline_images": inline_images,
+    }
+
+
+def _send_session_emails(template_type, booking_ids, delay=0.3, **options):
+    """Send one session email per booking, one after the other, and log each. Needs an app context."""
+    import json
+    import time
+    from models import EmailLog, SlotBooking
+
+    sent = 0
+    for booking_id in booking_ids:
+        address, pass_code, subject = None, None, ""
+        try:
+            booking = db.session.get(SlotBooking, booking_id)
+            if not booking or not booking.slot or not booking.user or not booking.user.email:
+                continue
+            if booking.user.email_opt_out:
+                continue        # unsubscribed: not a failure, so nothing to log
+            if template_type != "sessionCancelled" and booking.status not in ("held", "confirmed"):
+                continue        # cancelled while this email waited its turn
+            address = booking.user.email
+            pass_code = booking.passport.pass_code if booking.passport else None
+            activity = booking.slot.activity
+            email = build_session_email(template_type, booking, **options)
+            subject = email["subject"]
+            ok = send_email(
+                subject=subject, to_email=address, template_name=template_type,
+                context=email["context"], inline_images=email["inline_images"],
+                user=booking.user, activity=activity, use_hosted_images=True,
+            )
+            db.session.add(EmailLog(
+                to_email=address, subject=subject, pass_code=pass_code, template_name=template_type,
+                context_json=json.dumps({"user_name": booking.user.name, "activity_name": activity.name,
+                                         "template_type": template_type}),
+                result="SENT" if ok else "FAILED",
+                error_message=None if ok else "send_email() returned False",
+                timestamp=datetime.now(timezone.utc),
+            ))
+            db.session.commit()
+            sent += bool(ok)
+        except Exception as e:
+            logging.exception("Session email %s failed for booking %s", template_type, booking_id)
+            db.session.rollback()
+            try:
+                db.session.add(EmailLog(
+                    to_email=address or "", subject=subject, pass_code=pass_code,
+                    template_name=template_type, context_json="{}", result="FAILED",
+                    error_message=str(e), timestamp=datetime.now(timezone.utc)))
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+        if delay:
+            time.sleep(delay)
+    return sent
+
+
+def notify_session_event(app, template_type, booking_ids, **options):
+    """Send a session email in the background. Call it AFTER committing: the worker reads the
+    booking and the présences left from the database.
+
+    options: refunded, late, unpaid (sessionCancelled) and old_place (sessionMoved).
+    """
+    import threading
+
+    booking_ids = [int(b) for b in booking_ids]
+    if not booking_ids:
+        return
+
+    def _run():
+        with app.app_context():
+            _send_session_emails(template_type, booking_ids, **options)
+
+    threading.Thread(target=_run).start()
+
+
+def session_admin_address(activity):
+    """Who hears about a full session or a cancellation: the admin who created the activity."""
+    from models import Admin
+
+    admin = db.session.get(Admin, activity.created_by) if activity.created_by else None
+    return (admin.email if admin else None) or get_setting('ADMIN_EMAIL') or get_setting('MAIL_USERNAME')
+
+
+def _send_session_admin_email(slot_id, event, player=""):
+    from html import escape as esc
+    from models import ActivitySlot, EmailLog
+
+    slot = db.session.get(ActivitySlot, slot_id)
+    if not slot or (event == "full" and not slot.is_full):
+        return False
+    activity = slot.activity
+    address = session_admin_address(activity)
+    if not address:
+        return False
+
+    when = slot.starts_at.strftime("%a, %b %-d at %H:%M")
+    if event == "full":
+        subject = f"Session full: {activity.name}, {when}"
+        lead = f"All {slot.capacity} spots are taken."
+    else:
+        left = slot.seats_left
+        subject = f"Cancellation: {activity.name}, {when}"
+        lead = (f"{player or 'An attendee'} cancelled. "
+                f"{left} {'spot is' if left == 1 else 'spots are'} now open.")
+    place = format_slot_place(slot)
+    base_url = (get_setting('SITE_URL', '') or '').rstrip('/')
+    body = (f"<p>{esc(lead)}</p><p><strong>{esc(activity.name)}</strong><br>{esc(when)}"
+            + (f"<br>{esc(place)}" if place else "") + "</p>"
+            + (f'<p><a href="{esc(base_url)}/activity-dashboard/{activity.id}">See the sessions</a></p>'
+               if base_url else ""))
+    subject = " ".join(subject.split())
+    ok = send_email(subject=subject, to_email=address, html_body=body, operational=True)
+    db.session.add(EmailLog(
+        to_email=address, subject=subject, template_name=f"session_admin_{event}", context_json="{}",
+        result="SENT" if ok else "FAILED", error_message=None if ok else "send_email() returned False",
+        timestamp=datetime.now(timezone.utc)))
+    db.session.commit()
+    return ok
+
+
+def notify_session_admin(app, slot_ids, event, player=""):
+    """Tell the organizer a session just filled up ("full") or a player cancelled ("cancelled").
+    Call it AFTER committing. A "full" call for a session that still has room does nothing."""
+    import threading
+
+    slot_ids = {int(i) for i in slot_ids if i}
+    if not slot_ids:
+        return
+
+    def _run():
+        with app.app_context():
+            for slot_id in slot_ids:
+                try:
+                    _send_session_admin_email(slot_id, event, player)
+                except Exception:
+                    logging.exception("Session notice '%s' failed for slot %s", event, slot_id)
+                    db.session.rollback()
+
+    threading.Thread(target=_run).start()
+
+
+SESSION_REMINDER_HOUR = 8        # local time, the day before
+SESSION_REMINDER_LAST_HOUR = 20  # after a long outage, never write to people at night
+
+
+def send_session_reminders(app=None, now=None):
+    """Email "c'est demain" the morning before each session. Runs on the scheduler, often.
+
+    Early enough that the player can still cancel and keep the présence. People who booked since
+    this morning, or under the cancel limit, just got their confirmation, so they are skipped.
+    Claiming reminder_sent_dt with a conditional UPDATE is what stops two workers from both
+    sending it.
+    """
+    from models import Activity, ActivitySlot, SlotBooking
+
+    def _run():
+        today = now or local_now()
+        if not SESSION_REMINDER_HOUR <= today.hour < SESSION_REMINDER_LAST_HOUR:
+            return 0
+        midnight = today.replace(hour=0, minute=0, second=0, microsecond=0)
+        bookings = SlotBooking.query.join(ActivitySlot, ActivitySlot.id == SlotBooking.slot_id).join(
+            Activity, Activity.id == ActivitySlot.activity_id
+        ).filter(
+            Activity.uses_scheduling.is_(True),
+            ActivitySlot.status == "active",
+            ActivitySlot.starts_at >= midnight + timedelta(days=1),
+            ActivitySlot.starts_at < midnight + timedelta(days=2),
+            SlotBooking.status == "confirmed",
+            SlotBooking.attended_dt.is_(None),
+            SlotBooking.reminder_sent_dt.is_(None),
+        ).all()
+
+        claimed = []
+        for booking in bookings:
+            booked_utc = booking.confirmed_dt or booking.created_dt
+            booked = utc_to_local(booked_utc).replace(tzinfo=None) if booked_utc else datetime.min
+            if booked >= midnight + timedelta(hours=SESSION_REMINDER_HOUR) or booked > slot_cancel_deadline(booking.slot):
+                continue
+            won = SlotBooking.query.filter(
+                SlotBooking.id == booking.id, SlotBooking.status == "confirmed",
+                SlotBooking.reminder_sent_dt.is_(None)
+            ).update({"reminder_sent_dt": _utc_naive_now()}, synchronize_session=False)
+            if won == 1:
+                claimed.append(booking.id)
+        db.session.commit()          # claim first, send after: better one missed than two sent
+        return _send_session_emails('sessionReminder', claimed)
+
+    def _run_safely():
+        try:
+            return _run()
+        except Exception as e:
+            logging.error("send_session_reminders failed: %s", e, exc_info=True)
+            db.session.rollback()
+            return 0
+
+    if app is not None:
+        with app.app_context():
+            return _run_safely()
+    return _run_safely()
 
 
 # ================================
@@ -5971,7 +6526,7 @@ def get_template_hero_dimensions(template_type):
     all_templates = {
         'newPass', 'signup', 'signup_payment_first', 'paymentReceived',
         'latePayment', 'redeemPass', 'survey_invitation', 'welcome', 'renewal'
-    }
+    } | SESSION_EMAIL_TYPES
     if template_type in all_templates:
         return (400, 400)
     return None
