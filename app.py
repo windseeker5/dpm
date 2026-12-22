@@ -13393,6 +13393,28 @@ with app.app_context():
 # 📧 EMAIL TEMPLATE CUSTOMIZATION ROUTES
 # ================================
 
+@app.route("/activity/<int:activity_id>/emails")
+def email_overview(activity_id):
+    """All emails of an activity on one page: when each goes out and its text today, printable."""
+    if "admin" not in session:
+        return redirect(url_for("login"))
+
+    from email_overview import email_overview as build_overview, ORGANIZER_EMAILS
+    from utils_email_defaults import get_default_email_templates
+    from utils import consolidate_admin_message, session_note, get_slot_cancel_hours
+
+    activity = db.get_or_404(Activity, activity_id)
+    try:
+        reminder_days = int(float(get_setting("CALL_BACK_DAYS", "15")))
+    except ValueError:
+        reminder_days = 15
+    sections = build_overview(activity, get_default_email_templates(),
+                              consolidate=consolidate_admin_message, session_note=session_note,
+                              cancel_hours=get_slot_cancel_hours(), reminder_days=reminder_days)
+    return render_template("email_overview.html", activity=activity, sections=sections,
+                           organizer_emails=ORGANIZER_EMAILS)
+
+
 @app.route("/activity/<int:activity_id>/email-templates")
 def email_template_customization(activity_id):
     """Display email template customization interface"""

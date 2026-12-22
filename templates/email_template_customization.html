@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 
 {% from 'macros/buttons.html' import button %}
+{% from 'macros/action_menu.html' import dropdown_menu %}
 {% block title %}Email Template Customization - {{ activity.name }}{% endblock %}
 
 {% block head %}
@@ -228,7 +229,18 @@
           {% endif %}
           <h2 class="page-title mb-0" style="font-size: 1.5rem; font-weight: 600;">Email Templates</h2>
         </div>
-        {{ button('<i class="ti ti-arrow-left" aria-hidden="true"></i><span class="d-none d-sm-inline ms-1">Back to Activity</span>' | safe, href=url_for('activity_dashboard', activity_id=activity.id), attrs={"class": "flex-shrink-0", "style": "width: auto;", "title": "Back to Activity"}) }}
+        <div class="flex-shrink-0">
+        {{ dropdown_menu(
+          id="email-templates-actions",
+          trigger='<span>Actions</span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
+          trigger_attrs={"class": "mp-btn", "data-variant": "primary"},
+          popover_attrs={"data-align": "end"},
+          items=[
+            {"label": "View all emails", "icon": '<i class="ti ti-list-details"></i>', "url": url_for('email_overview', activity_id=activity.id)},
+            {"label": "Back to activity", "icon": '<i class="ti ti-arrow-left"></i>', "url": url_for('activity_dashboard', activity_id=activity.id)}
+          ]
+        ) }}
+        </div>
       </div>
       <p class="text-muted mb-0" style="font-size: 0.875rem;">
         This is an advanced feature for customizing email text, images, and layout. Everything works beautifully by default — only change things if you know what you're doing.
