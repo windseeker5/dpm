@@ -122,17 +122,18 @@ class EmailTemplateRenderTests(unittest.TestCase):
                 self.assertIn("Ken Dresdell", html)
                 self.assertIn("3 sur 8", html)
 
-    def test_history_table_is_present_and_names_the_operator(self):
-        """History was dropped by the rework and explicitly wanted back.
+    def test_history_table_is_present_without_the_admin_login(self):
+        """History was dropped by the rework and explicitly wanted back: dates only.
 
-        It has to carry who performed each step, not just the dates.
+        The admin's login under each step was removed (2026-12): the passport holder has no
+        use for it. Even if a row still carries a "by", the email must not print it.
         """
         for name in PASS_TEMPLATES:
             with self.subTest(template=name):
                 html = render_template(f"email/{name}.html", **_context())
                 self.assertIn("Historique", html)
                 self.assertIn("1re présence", html)
-                self.assertIn("kdresdell", html)
+                self.assertNotIn("minipass-bot", html)
 
     def test_history_block_is_omitted_when_there_is_none(self):
         html = render_template("email/newPass.html", **_context(history_rows=[]))

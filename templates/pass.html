@@ -457,7 +457,7 @@
                  "N séances réservées" sub-line lives here. #}
               {% if (total_credits and total_credits > 1) or (hockey_pass.uses_remaining or 0) > 1 or (activity and activity.uses_scheduling) %}
               <div class="pass-row">
-                <span class="pass-row-label">Présences restantes</span>
+                <span class="pass-row-label">Séances restantes</span>
                 <span class="pass-row-value-group">
                   <span class="pass-row-value">
                     {# total<=1 is a quantity-purchase passport type (one date, N tickets bought at
@@ -468,7 +468,7 @@
                       {{ hockey_pass.uses_remaining }} sur {{ total_credits }}
                     {%- else -%}
                       {{ hockey_pass.uses_remaining }}
-                      {{ "présence" if hockey_pass.uses_remaining == 1 else "présences" }}
+                      {{ "séance" if hockey_pass.uses_remaining == 1 else "séances" }}
                     {%- endif -%}
                   </span>
                   {# Credits alone mislead someone fully booked: their credits are spent, but
@@ -493,7 +493,9 @@
 
           {# QR — its own titled section, not the last line item buried inside Participant's
              well. It's the actual credential; it gets the same standing as every other
-             section on the page (title above, well below), matching Séances/Historique. #}
+             section on the page (title above, well below), matching Séances/Historique.
+             Hidden when the activity turned the QR off in all its emails (activity_shows_qr). #}
+          {% if show_qr %}
           <h3 class="pass-section-title mt-4">Votre code QR</h3>
           <div class="pass-well">
             {# One image, sized by CSS at the breakpoint. Two <img> tags meant the browser
@@ -506,6 +508,7 @@
               <div class="pass-qr-caption">Présentez ce code QR à votre arrivée.</div>
             </div>
           </div>
+          {% endif %}
 
           {# Séances (activities that use scheduling) — nested inside this same continuous
              card, not a separate box: one flowing document, matching the email's single
@@ -549,7 +552,7 @@
               <label class="form-label" for="slotSelect">
                 Réserver une séance
                 <span class="text-muted">({{ hockey_pass.uses_remaining }}
-                  {{ "présence restante" if hockey_pass.uses_remaining == 1 else "présences restantes" }})</span>
+                  {{ "séance restante" if hockey_pass.uses_remaining == 1 else "séances restantes" }})</span>
               </label>
               <div class="input-group">
                 <select class="form-select" name="slot_id" id="slotSelect" required>
@@ -567,7 +570,7 @@
             {% endif %}
           {% else %}
           <p class="text-muted mb-0">
-            Vous avez utilisé toutes vos présences. Contactez l'organisateur pour en obtenir d'autres.
+            Vous avez utilisé toutes vos séances. Contactez l'organisateur pour en obtenir d'autres.
           </p>
           {% endif %}
 
@@ -578,17 +581,15 @@
           <h3 class="pass-section-title mt-4">Historique</h3>
           <div class="pass-well pass-well--quiet">
 
-        {# Two lines per row, not a three-column table: event and date on one line with the
-           operator beneath. A 3-column table is unreadable at 320px, and this matches the
-           history block the email now renders, so the two never disagree. #}
+        {# Event and date on one line, matching the history block in the emails. No admin
+           login under each row: the passport holder has no use for it. #}
         <div class="list-group list-group-flush">
           {% if history.created %}
           <div class="list-group-item px-3">
             <div class="d-flex justify-content-between align-items-start gap-2">
-              <span class="fw-semibold">Passeport émis</span>
+              <span class="fw-semibold">Passeport créé</span>
               <span class="text-muted small text-nowrap">{{ history.created | fr_history_date }}</span>
             </div>
-            {% if history.created_by %}<div class="text-muted small">par {{ history.created_by | trim_email }}</div>{% endif %}
           </div>
           {% endif %}
 
@@ -599,7 +600,6 @@
                 {%- if history.paid %}{{ history.paid | fr_history_date }}{% else %}En attente{% endif -%}
               </span>
             </div>
-            {% if history.paid and history.paid_by %}<div class="text-muted small">par {{ history.paid_by | trim_email }}</div>{% endif %}
           </div>
 
           {% for r in history.redemptions %}
@@ -609,14 +609,13 @@
               <span class="fw-semibold">{{ loop.index }}{{ "re" if loop.index == 1 else "e" }} présence</span>
               <span class="text-muted small text-nowrap">{{ r.date | fr_history_date }}</span>
             </div>
-            {% if r.by %}<div class="text-muted small">par {{ r.by | trim_email }}</div>{% endif %}
           </div>
           {% endfor %}
 
           {% if history.expired %}
           <div class="list-group-item px-3">
             <div class="d-flex justify-content-between align-items-start gap-2">
-              <span class="fw-semibold">Expiré</span>
+              <span class="fw-semibold">Utilisé</span>
               <span class="text-muted small text-nowrap">{{ history.expired | fr_history_date }}</span>
             </div>
           </div>
@@ -651,9 +650,9 @@
             <h3>Annuler cette séance?</h3>
             <div class="text-muted">{{ format_slot_label(booking.slot) }}</div>
             {% if booking.is_late_cancel %}
-            <div class="text-muted mt-2">La séance est trop proche : la présence ne sera pas remise sur votre passeport.</div>
+            <div class="text-muted mt-2">La séance est trop proche : la séance ne sera pas remise sur votre passeport.</div>
             {% else %}
-            <div class="text-muted mt-2">Cette présence sera remise sur votre passeport.</div>
+            <div class="text-muted mt-2">Cette séance sera remise sur votre passeport.</div>
             {% endif %}
           </div>
           <div class="modal-footer">

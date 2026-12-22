@@ -14,6 +14,10 @@
   {% endfor %}
 {%- endmacro %}
 
+{% macro session_length_options() -%}
+  {% for minutes, label in session_lengths %}<option value="{{ minutes }}"{% if minutes == default_session_minutes %} selected{% endif %}>{{ label }}</option>{% endfor %}
+{%- endmacro %}
+
 {% block head %}
 <style>
 .signup-qr-preview {
@@ -345,15 +349,18 @@
                               <p>Choose a date, time, and number of available spots.</p>
                             </div>
                             <div class="row g-2 align-items-end">
-                              <div class="col-12 col-sm-5">
+                              <div class="col-12 col-sm-4">
                                 {{ text_input(id="singleSlotDateInput", label="Date", type="date") }}
                               </div>
-                              <div class="col-7 col-sm-4">
+                              <div class="col-6 col-sm-3">
                                 {% call select(id="singleSlotTimeInput", label="Time", attrs={"aria-describedby": "singleSlotMsg"}) %}
                                   {{ session_time_options() }}
                                 {% endcall %}
                               </div>
-                              <div class="col-5 col-sm-3">
+                              <div class="col-6 col-sm-3">
+                                {% call select(id="singleSlotMinutesInput", label="Length") %}{{ session_length_options() }}{% endcall %}
+                              </div>
+                              <div class="col-12 col-sm-2">
                                 {{ text_input(id="singleSlotCapacityInput", label="Capacity", type="number", value="6",
                                    attrs={"min": "1", "inputmode": "numeric"}) }}
                               </div>
@@ -397,8 +404,11 @@
                                   <div class="col-md-6">{{ text_input(id="slotLocationInput", label="Place (optional)", attrs={"maxlength": "150"}) }}</div>
                                   <div class="col-md-6">{{ text_input(id="slotCourtInput", label="Terrain (optional)", attrs={"maxlength": "40"}) }}</div>
                                 </div>
-                                {{ text_input(id="slotCapacityInput", label="Capacity per session", type="number", value="6",
-                                   attrs={"min": "1", "inputmode": "numeric"}) }}
+                                <div class="row g-3">
+                                  <div class="col-md-6">{% call select(id="slotMinutesInput", label="Length") %}{{ session_length_options() }}{% endcall %}</div>
+                                  <div class="col-md-6">{{ text_input(id="slotCapacityInput", label="Capacity per session", type="number", value="6",
+                                     attrs={"min": "1", "inputmode": "numeric"}) }}</div>
+                                </div>
                                 <div id="slotPreviewMsg" class="mp-inline-note" role="status" aria-live="polite"></div>
                                 {{ button("Add multiple sessions", variant="outline", id="generateSlotsBtn", attrs={"disabled": "disabled"}) }}
                               </div>
@@ -2138,7 +2148,8 @@
             <span class="mp-badge mt-1" data-variant="secondary" data-slot-booking-summary>${booked} of ${capacity} booked</span>
             <input type="hidden" name="slots[${safeId}][starts_at]" value="${safeStart}">
             <input type="hidden" name="slots[${safeId}][capacity]" value="${capacity}">
-            ${slot.id ? '' : `<input type="hidden" name="slots[${safeId}][location]" value="${location}">
+            ${slot.id ? '' : `<input type="hidden" name="slots[${safeId}][minutes]" value="${parseInt(slot.minutes, 10) || 60}">
+            <input type="hidden" name="slots[${safeId}][location]" value="${location}">
             <input type="hidden" name="slots[${safeId}][court]" value="${court}">`}
           </td>
           <td data-label="Capacity">
@@ -2164,6 +2175,7 @@
       if (!date || !time || !Number.isInteger(capacity) || capacity < 1) return null;
       return {
         starts_at: `${date}T${time}`, capacity, seats_taken: 0,
+        minutes: document.getElementById('singleSlotMinutesInput').value,
         location: singleSlotLocationInput.value.trim(), court: singleSlotCourtInput.value.trim()
       };
     }
@@ -2229,7 +2241,8 @@
       slotDates.forEach(d => {
         slotTimes.forEach(t => {
           const startsAt = `${d}T${t}`;
-          const draft = { starts_at: startsAt, capacity: capacity, seats_taken: 0, location: location, court: court };
+          const draft = { starts_at: startsAt, capacity: capacity, seats_taken: 0, location: location, court: court,
+                          minutes: document.getElementById('slotMinutesInput').value };
           // One session per start time and place (DB-enforced), so skip duplicates
           // rather than letting the save fail.
           if (existing.includes(slotKey(draft))) { skipped++; return; }

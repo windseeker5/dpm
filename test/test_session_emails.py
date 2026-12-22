@@ -180,6 +180,8 @@ class SessionEmailTests(unittest.TestCase):
         self.assertIn("moins de 24 heures avant", lost)
         self.assertIn("n'est pas remise", lost)
         self.assertNotIn("Ajouter à mon agenda", back)
+        self.assertNotIn("Google Agenda", back)
+        self.assertNotIn("Apple ou Outlook", back)
 
     def test_moved_shows_both_places(self):
         html = self._part(self._send("sessionMoved", old_place="Centre Exemple, terrain 1"), "text/html")
@@ -369,6 +371,27 @@ class SessionEmailTests(unittest.TestCase):
         local = utils.pytz_timezone("America/Toronto").localize(self.slot.starts_at)
         self.assertIn(local.astimezone(utils.utc).strftime("DTSTART:%Y%m%dT%H%M00Z"), flat)
 
+    def test_google_calendar_link_is_the_same_event(self):
+        """One tap in Gmail on a phone: Google's add-event page with the session filled in,
+        beside the .ics file for every other calendar."""
+        from urllib.parse import urlparse, parse_qs
+
+        html = self._part(self._send("sessionBooked"), "text/html")
+        self.assertIn("Google Agenda", html)
+        self.assertIn("Apple ou Outlook", html)
+        self.assertIn(f"/pass/{self.passport.pass_code}/session/{self.booking.id}.ics", html)
+
+        url = utils.session_email_data(self.booking)["google_calendar_url"]
+        self.assertTrue(url.startswith("https://calendar.google.com/calendar/render?"))
+        q = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
+        start = utils.pytz_timezone("America/Toronto").localize(self.slot.starts_at).astimezone(utils.utc)
+        end = start + timedelta(hours=1)
+        self.assertEqual(q["action"], "TEMPLATE")
+        self.assertEqual(q["text"], self.slot.activity.name)
+        self.assertEqual(q["dates"], f"{start:%Y%m%dT%H%M%SZ}/{end:%Y%m%dT%H%M%SZ}")
+        self.assertIn("terrain 3", q["location"])
+        self.assertIn(self.passport.pass_code, q["details"])
+
     def test_cancel_limit_is_24_hours_and_adjustable(self):
         self.assertEqual(self.slot.starts_at - utils.slot_cancel_deadline(self.slot), timedelta(hours=24))
         db.session.add(Setting(key="SLOT_CANCEL_HOURS", value="12"))
@@ -416,3 +439,82 @@ class SessionEmailTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SessionLengthReasonAlertTests(unittest.TestCase):
+    """Length of a session (calendar end), the organizer's reason when cancelling, and the
+    "Session not full" alert. Same temporary database and fake mail server as above."""
+    _make_passport = SessionEmailTests._make_passport
+    _make_signup = SessionEmailTests._make_signup
+    setUp, tearDown = SessionEmailTests.setUp, SessionEmailTests.tearDown
+    _book, _send, _part = SessionEmailTests._book, SessionEmailTests._send, staticmethod(SessionEmailTests._part)
+
+    def test_length_choices_and_labels(self):
+        from api.sessions import length_label, read_minutes, DEFAULT_SESSION_MINUTES
+        self.assertEqual(length_label(45), "45 min")
+        self.assertEqual(length_label(60), "1 hour")
+        self.assertEqual(length_label(90), "1 h 30 min")
+        self.assertEqual(length_label(120), "2 hours")
+        self.assertEqual(read_minutes("90"), 90)
+        for bad in ("", None, "abc", "7", "100000"):
+            self.assertEqual(read_minutes(bad), DEFAULT_SESSION_MINUTES)
+
+    def test_calendar_event_lasts_the_session_length(self):
+        from api.sessions import save_new_session, session_minutes
+        starts = self.slot.starts_at + timedelta(days=1)
+        self.assertTrue(save_new_session(self.activity, starts, 4, "Centre Exemple", "1", minutes=90))
+        db.session.commit()
+        slot = ActivitySlot.query.filter_by(starts_at=starts).one()
+        self.assertEqual(slot.ends_at, starts + timedelta(minutes=90))
+        self.assertEqual(session_minutes(slot), 90)
+
+        booking = self._book(slot, self.passport)
+        start = utils.pytz_timezone("America/Toronto").localize(starts).astimezone(utils.utc)
+        end = start + timedelta(minutes=90)
+        self.assertIn(end.strftime("DTEND:%Y%m%dT%H%M00Z"), utils.build_session_ics(booking).replace("\r\n ", ""))
+        self.assertIn(f"{start:%Y%m%dT%H%M%SZ}%2F{end:%Y%m%dT%H%M%SZ}",
+                      utils.session_email_data(booking)["google_calendar_url"])
+
+    def test_old_sessions_without_a_length_count_as_an_hour(self):
+        from api.sessions import session_minutes
+        self.assertIsNone(self.slot.ends_at)
+        self.assertEqual(session_minutes(self.slot), 60)
+
+    def test_cancel_reason_is_in_the_email(self):
+        html = self._part(self._send("sessionCancelled", refunded=True, reason="Terrain fermé <pluie>"), "text/html")
+        self.assertIn("Raison", html)
+        self.assertIn("Terrain fermé &lt;pluie&gt;", html)
+        plain = self._send("sessionCancelled", refunded=True)
+        self.assertNotIn("Raison", self._part(plain, "text/html"))
+
+    # -- "Session not full" -------------------------------------------------
+
+    def _alert(self, days_before=0, hour=10):
+        """Run the alert job at `hour` o'clock, `days_before` the session day (it starts at 18:15)."""
+        FakeSMTP.sent = []
+        now = (self.slot.starts_at - timedelta(days=days_before)).replace(hour=hour, minute=0)
+        with mock.patch.object(utils, "local_now", return_value=now):
+            utils.send_session_not_full_alerts(now=now)
+        return FakeSMTP.sent
+
+    def test_not_full_alert_goes_to_the_organizer_once(self):
+        db.session.add(Setting(key="ADMIN_EMAIL", value="organizer@example.invalid"))
+        self.slot.capacity, self.slot.seats_taken = 4, 1
+        db.session.commit()
+        self.assertEqual(self._alert(days_before=1, hour=12), [])   # 30 h before: too early
+        self.assertEqual(self._alert(hour=6), [])                   # never at night
+        sent = self._alert(hour=10)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("organizer@example.invalid", sent[0]["To"])
+        self.assertIn("Session not full", sent[0]["Subject"])
+        self.assertIn("3 spots are", self._part(sent[0], "text/html"))
+        self.assertEqual(self._alert(hour=14), [])                  # once only
+
+    def test_no_not_full_alert_for_a_full_or_cancelled_session(self):
+        db.session.add(Setting(key="ADMIN_EMAIL", value="organizer@example.invalid"))
+        self.slot.capacity, self.slot.seats_taken = 2, 2
+        db.session.commit()
+        self.assertEqual(self._alert(), [])
+        self.slot.seats_taken, self.slot.status = 0, "cancelled"
+        db.session.commit()
+        self.assertEqual(self._alert(), [])

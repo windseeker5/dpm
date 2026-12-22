@@ -1231,18 +1231,15 @@ def format_history_date(value):
 def _build_history_rows(history):
     """Flatten get_pass_history_data() into rows for the email history table.
 
-    Each row is {label, date, by}. The order is the passport's actual life: created, paid,
-    then each use in sequence, then expiry — which is what makes this table worth having in
-    the email at all ("issued then, paid then, used here on this date, scanned by them").
+    Each row is {label, date}. The order is the passport's actual life: created, paid, then
+    each use in sequence, then expiry.
+
+    No "by whom": this goes to the passport holder, who has no use for the admin's login.
+    Admins still see who did what in the admin screens.
 
     Mirrors the Historique table on pass.html so the email and the passport page can never
     tell different stories. Never raises: an email must not fail over its history block.
     """
-    # Same shortening as app.py's trim_email filter, restated here because importing app
-    # into utils would be circular. Shows "kdresdell" rather than the full address.
-    def _who(value):
-        return value.split("@")[0] if value else ""
-
     _when = format_history_date
 
     rows = []
@@ -1251,22 +1248,17 @@ def _build_history_rows(history):
             return rows
 
         if history.get("created"):
-            rows.append({"label": "Passeport émis",
-                         "date": _when(history["created"]),
-                         "by": _who(history.get("created_by"))})
+            rows.append({"label": "Passeport créé", "date": _when(history["created"])})
 
         if history.get("paid"):
-            rows.append({"label": "Paiement reçu",
-                         "date": _when(history["paid"]),
-                         "by": _who(history.get("paid_by"))})
+            rows.append({"label": "Paiement reçu", "date": _when(history["paid"])})
 
         for i, r in enumerate(history.get("redemptions") or [], start=1):
             rows.append({"label": f"{i}{'re' if i == 1 else 'e'} présence",
-                         "date": _when(r.get("date", "")),
-                         "by": _who(r.get("by"))})
+                         "date": _when(r.get("date", ""))})
 
         if history.get("expired"):
-            rows.append({"label": "Expiré", "date": _when(history["expired"]), "by": ""})
+            rows.append({"label": "Utilisé", "date": _when(history["expired"])})
     except Exception as e:
         logging.warning("Could not build email history rows: %s", e)
         return []
@@ -4411,6 +4403,24 @@ def get_all_activity_logs():
 # Keep in step with show_qr=False in the corresponding templates/email/<name>.html.
 NO_QR_TEMPLATES = {'latePayment', 'sessionCancelled'}
 
+# The emails whose editor has an "Afficher le code QR" box.
+QR_EMAIL_TEMPLATES = {'newPass', 'paymentReceived', 'redeemPass'}
+QR_SESSION_EMAIL_TEMPLATES = {'sessionBooked', 'sessionReminder', 'sessionMoved'}
+
+
+def activity_shows_qr(activity):
+    """Whether the online passport (/pass/<code>) shows the QR code.
+
+    It follows the emails: hidden only when the admin turned the QR off in every email of this
+    activity that can show one. If even one email still shows it, people expect to scan it, so
+    the page keeps it. Nothing set means shown, as in the emails.
+    """
+    if activity is None:
+        return True
+    kinds = QR_EMAIL_TEMPLATES | (QR_SESSION_EMAIL_TEMPLATES if activity.uses_scheduling else set())
+    templates = activity.email_templates or {}
+    return any((templates.get(kind) or {}).get('show_qr_code', True) is not False for kind in kinds)
+
 # QR module box size for the email pass block: 33 modules (version 2 + border) * 5px = 165px,
 # matching the qr_block() display size exactly so no client has to rescale the PNG (rescaling a
 # non-divisor size forces browser smoothing and makes the code look muddy — Outlook also ignores
@@ -5905,15 +5915,15 @@ def session_note(template_type, cancel_before="", refunded=False, late=False, un
         if unpaid:
             return "Nous n'avons pas reçu votre paiement à temps : votre place a été libérée."
         if refunded:
-            return ("Votre présence est remise sur votre passeport : "
-                    "vous pouvez la réutiliser pour une autre séance.")
+            return ("La séance est remise sur votre passeport : "
+                    "vous pouvez l'utiliser pour en réserver une autre.")
         if late:
             return (f"Comme l'annulation a été faite moins de {get_slot_cancel_hours()} heures avant, "
-                    "la présence n'est pas remise sur votre passeport.")
+                    "la séance n'est pas remise sur votre passeport.")
         return ""
     if template_type in ('sessionBooked', 'sessionReminder') and cancel_before:
         return (f"Un empêchement? Annulez avant {cancel_before} : "
-                "votre présence sera remise sur votre passeport.")
+                "la séance sera remise sur votre passeport.")
     return ""
 
 
@@ -5944,18 +5954,43 @@ def session_email_data(booking, old_place=""):
         # A link, never an attachment: only the QR may be attached (docs/EMAIL.md).
         "calendar_url": (f"{base_url}/pass/{passport.pass_code}/session/{booking.id}.ics"
                          if base_url and passport else ""),
+        "google_calendar_url": (google_calendar_url(slot, slot.activity.name, _get_pass_url(passport))
+                                if base_url and passport else ""),
         "deadline": format_local_datetime_label(deadline, include_weekday=False) if open_for_cancel else "",
         "cancel_before": cancel_before,
     }
 
 
+def _session_utc_stamp(dt):
+    """A session's naive local wall-clock time as a UTC calendar stamp: 20261222T231500Z."""
+    return pytz_timezone("America/Toronto").localize(dt).astimezone(utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _session_end(slot):
+    # Its Length, chosen when it was added. Sessions saved before that field existed: an hour.
+    return getattr(slot, "ends_at", None) or slot.starts_at + timedelta(hours=1)
+
+
+def google_calendar_url(slot, title, pass_url=""):
+    """Google Calendar's "add an event" link: opens with the session filled in, one tap on Save.
+    The same event as build_session_ics(), for people who would otherwise have to open and
+    import a downloaded file on their phone."""
+    from urllib.parse import urlencode
+
+    params = {"action": "TEMPLATE", "text": title or "",
+              "dates": f"{_session_utc_stamp(slot.starts_at)}/{_session_utc_stamp(_session_end(slot))}"}
+    place = format_slot_place(slot)
+    if place:
+        params["location"] = place
+    if pass_url:
+        params["details"] = f"Mon passeport : {pass_url}"
+    return "https://calendar.google.com/calendar/render?" + urlencode(params)
+
+
 def build_session_ics(booking):
     """One calendar event (RFC 5545) for a booked session: when, where, and the passport link."""
     slot = booking.slot
-    eastern = pytz_timezone("America/Toronto")      # starts_at is naive local wall-clock
-
-    def stamp(dt):
-        return eastern.localize(dt).astimezone(utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = _session_utc_stamp
 
     def text(value):
         value = " ".join(str(value or "").split())
@@ -5979,8 +6014,7 @@ def build_session_ics(booking):
         f"UID:seance-{booking.id}-{booking.passport.pass_code}",
         f"DTSTAMP:{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
         f"DTSTART:{stamp(slot.starts_at)}",
-        # No end time is asked when a session is created, so an hour is assumed.
-        f"DTEND:{stamp(slot.ends_at or slot.starts_at + timedelta(hours=1))}",
+        f"DTEND:{stamp(_session_end(slot))}",
         f"SUMMARY:{text(slot.activity.name)}",
     ]
     place = format_slot_place(slot)
@@ -6041,13 +6075,14 @@ def sample_session_context(activity, template_type, pass_url=""):
     if not data["place"]:
         data["place"] = "Centre sportif, terrain 3"
     data["calendar_url"] = pass_url
+    data["google_calendar_url"] = google_calendar_url(slot, activity.name, pass_url)
     if is_signup:
-        data.update(calendar_url="", deadline="", cancel_before="")
+        data.update(calendar_url="", google_calendar_url="", deadline="", cancel_before="")
     if not is_session_email:
         return {"next_session": data}
 
     if template_type == 'sessionCancelled':
-        data.update(calendar_url="", deadline="", cancel_before="")
+        data.update(calendar_url="", google_calendar_url="", deadline="", cancel_before="")
     if template_type == 'sessionMoved':
         data["old_place"] = "Ancien centre, terrain 1"
     return {
@@ -6064,7 +6099,8 @@ def sample_session_context(activity, template_type, pass_url=""):
     }
 
 
-def build_session_email(template_type, booking, *, refunded=False, late=False, unpaid=False, old_place=""):
+def build_session_email(template_type, booking, *, refunded=False, late=False, unpaid=False, old_place="",
+                        reason=""):
     """(subject, template, context, images, address) for one session email, with no I/O.
 
     Same path as _build_pass_event_email(): the activity's own texts are applied by
@@ -6080,7 +6116,8 @@ def build_session_email(template_type, booking, *, refunded=False, late=False, u
     data = session_email_data(booking, old_place=old_place)
     if template_type == 'sessionCancelled':
         # Nothing left to put in a calendar or to cancel.
-        data.update(calendar_url="", deadline="", cancel_before="")
+        data.update(calendar_url="", google_calendar_url="", deadline="", cancel_before="")
+        data["reason"] = reason or ""       # the organizer's, when they cancelled the whole session
 
     context = get_email_context(activity, template_type, {
         "pass_data": passport,
@@ -6173,7 +6210,7 @@ def notify_session_event(app, template_type, booking_ids, **options):
     """Send a session email in the background. Call it AFTER committing: the worker reads the
     booking and the présences left from the database.
 
-    options: refunded, late, unpaid (sessionCancelled) and old_place (sessionMoved).
+    options: refunded, late, unpaid, reason (sessionCancelled) and old_place (sessionMoved).
     """
     import threading
 
@@ -6201,7 +6238,7 @@ def _send_session_admin_email(slot_id, event, player=""):
     from models import ActivitySlot, EmailLog
 
     slot = db.session.get(ActivitySlot, slot_id)
-    if not slot or (event == "full" and not slot.is_full):
+    if not slot or (event == "full" and not slot.is_full) or (event == "not_full" and slot.is_full):
         return False
     activity = slot.activity
     address = session_admin_address(activity)
@@ -6212,6 +6249,12 @@ def _send_session_admin_email(slot_id, event, player=""):
     if event == "full":
         subject = f"Session full: {activity.name}, {when}"
         lead = f"All {slot.capacity} spots are taken."
+    elif event == "not_full":
+        left = slot.seats_left
+        subject = f"Session not full: {activity.name}, {when}"
+        lead = (f"{slot.capacity - left} of {slot.capacity} spots are booked. "
+                f"{left} {'spot is' if left == 1 else 'spots are'} still open, less than "
+                f"{SESSION_NOT_FULL_HOURS} hours before the session.")
     else:
         left = slot.seats_left
         subject = f"Cancellation: {activity.name}, {when}"
@@ -6256,6 +6299,58 @@ def notify_session_admin(app, slot_ids, event, player=""):
 
 SESSION_REMINDER_HOUR = 8        # local time, the day before
 SESSION_REMINDER_LAST_HOUR = 20  # after a long outage, never write to people at night
+
+
+SESSION_NOT_FULL_HOURS = 24      # the organizer hears about open spots this long before
+
+
+def send_session_not_full_alerts(app=None, now=None):
+    """Email the organizer once when a session starts within 24 hours and still has open spots,
+    so they can fill them or cancel. Runs on the scheduler, often; daytime only, like the
+    reminders. Claiming not_full_alert_dt with a conditional UPDATE stops a second send."""
+    from models import Activity, ActivitySlot
+
+    def _run():
+        current = now or local_now()
+        if not SESSION_REMINDER_HOUR <= current.hour < SESSION_REMINDER_LAST_HOUR:
+            return 0
+        slots = ActivitySlot.query.join(Activity, Activity.id == ActivitySlot.activity_id).filter(
+            Activity.uses_scheduling.is_(True),
+            ActivitySlot.status == "active",
+            ActivitySlot.starts_at > current,
+            ActivitySlot.starts_at <= current + timedelta(hours=SESSION_NOT_FULL_HOURS),
+            ActivitySlot.seats_taken < ActivitySlot.capacity,
+            ActivitySlot.not_full_alert_dt.is_(None),
+        ).all()
+        claimed = []
+        for slot in slots:
+            won = ActivitySlot.query.filter(
+                ActivitySlot.id == slot.id, ActivitySlot.not_full_alert_dt.is_(None)
+            ).update({"not_full_alert_dt": _utc_naive_now()}, synchronize_session=False)
+            if won == 1:
+                claimed.append(slot.id)
+        db.session.commit()          # claim first, send after: better one missed than two sent
+        sent = 0
+        for slot_id in claimed:
+            try:
+                sent += bool(_send_session_admin_email(slot_id, "not_full"))
+            except Exception:
+                logging.exception("Session notice 'not_full' failed for slot %s", slot_id)
+                db.session.rollback()
+        return sent
+
+    def _run_safely():
+        try:
+            return _run()
+        except Exception as e:
+            logging.error("send_session_not_full_alerts failed: %s", e, exc_info=True)
+            db.session.rollback()
+            return 0
+
+    if app is not None:
+        with app.app_context():
+            return _run_safely()
+    return _run_safely()
 
 
 def send_session_reminders(app=None, now=None):

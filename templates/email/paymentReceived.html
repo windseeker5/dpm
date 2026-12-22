@@ -3,7 +3,7 @@
 {% from "email/components.html" import rows_block, status_pill, qr_block, section_card, well, button, money, credit_line, session_rows %}
 
 {% set preheader = 'Nous avons bien reçu votre paiement — votre passeport est actif.' %}
-{% set photo_eyebrow = 'Paiement reçu' if not next_session else 'Séance confirmée · ' ~ activity_name %}
+{% set photo_eyebrow = 'Paiement reçu' if not next_session else 'Séance réservée · ' ~ activity_name %}
 {# With a session booked, its date and place take the headline instead of the activity name. #}
 {% if next_session %}{% set photo_headline = next_session.headline %}{% set photo_subline = next_session.place %}{% endif %}
 
@@ -18,9 +18,9 @@
   {'label': 'Prix', 'value': money(pass_data.sold_amt)},
   {'label': 'Paiement', 'value': status_pill(pass_data.paid, 'Reçu', 'En attente')},
 ] %}
-{# "Présences restantes" only when the passport can be used more than once — a one-use passport
+{# "Séances restantes" only when the passport can be used more than once — a one-use passport
    (a donation, a concert, a dinner) has nothing useful to count. #}
-{% if (total and total > 1) or (pass_data.uses_remaining or 0) > 1 %}{% set _ = facts.append({'label': 'Présences restantes', 'value': credit_line(pass_data.uses_remaining, total)}) %}{% endif %}
+{% if (total and total > 1) or (pass_data.uses_remaining or 0) > 1 %}{% set _ = facts.append({'label': 'Séances restantes', 'value': credit_line(pass_data.uses_remaining, total)}) %}{% endif %}
 {% if location and not (next_session and next_session.place) %}{% set _ = facts.append({'label': 'Lieu', 'value': location}) %}{% endif %}
 
 {% set passport_block %}<tr>
@@ -81,7 +81,7 @@
   <td class="mp-pad" style="padding:0 32px;">
     {% set history_items = [] %}
     {% for e in history_rows %}
-      {% set _ = history_items.append({'label': e.label, 'value': e.date, 'sub': e.by}) %}
+      {% set _ = history_items.append({'label': e.label, 'value': e.date}) %}
     {% endfor %}
     {{ section_card('Historique', history_items, muted=True) }}
   </td>

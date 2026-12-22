@@ -1024,6 +1024,12 @@ def init_scheduler(app):
                 scheduler.add_job(func=lambda: send_session_reminders(app),
                                   trigger="interval", minutes=10, id="session_reminders")
 
+                # "Session not full": the organizer hears once, under 24 h before, that spots are
+                # still open. Same daytime window and claim-then-send as the reminders.
+                from utils import send_session_not_full_alerts
+                scheduler.add_job(func=lambda: send_session_not_full_alerts(app),
+                                  trigger="interval", minutes=10, id="session_not_full_alerts")
+
                 # Start the scheduler
                 scheduler.start()
                 print("Scheduler initialized and started successfully (master worker).")
@@ -2658,7 +2664,7 @@ def _parse_and_sync_slots(activity, form):
     Returns (created, updated, released, errors); pass `released` to notify_cancelled() after
     committing, so the players of cancelled sessions get their email.
     """
-    from api.sessions import unpaid_hold_hours
+    from api.sessions import unpaid_hold_hours, read_minutes
     from models import ActivitySlot
     from utils import format_slot_label
 
@@ -2723,7 +2729,8 @@ def _parse_and_sync_slots(activity, form):
                     slot.capacity = capacity
                     updated += 1
         elif existing_id is None:       # else cancelled elsewhere since this page was opened
-            new_sessions.append((starts_at, capacity, data.get('location'), data.get('court')))
+            new_sessions.append((starts_at, capacity, data.get('location'), data.get('court'),
+                                 read_minutes(data.get('minutes'))))
 
     # Anything removed from the form gets cancelled, with seats freed and credits refunded. Only
     # sessions the page showed: one added elsewhere since it was opened was never removed.
@@ -2734,8 +2741,8 @@ def _parse_and_sync_slots(activity, form):
     db.session.flush()
 
     # New ones last, so a session removed and added again in one save ends up there once.
-    for starts_at, capacity, location, court in new_sessions:
-        if save_new_session(activity, starts_at, capacity, location, court):
+    for starts_at, capacity, location, court, minutes in new_sessions:
+        if save_new_session(activity, starts_at, capacity, location, court, minutes):
             created += 1
         else:
             errors.append(f"{format_local_datetime_label(starts_at)}: this session already exists.")
@@ -3560,7 +3567,7 @@ def signup(activity_id):
             from utils import notify_signup_event
             notify_signup_event(app, signup=signup_record, activity=activity)
 
-            flash("Signup submitted!", "success")
+            flash("Inscription envoyée!", "success")
             return redirect(url_for("signup_thank_you", token=_thank_you_token(signup_record.id)))
 
     return render_template("signup_form.html", activity=activity, settings=settings,
@@ -7478,8 +7485,10 @@ def show_pass(pass_code):
     if not hockey_pass:
         return "Pass not found", 404
 
-    # ✅ Generate QR code
-    qr_data = base64.b64encode(generate_qr_code_image(pass_code)).decode()
+    # QR code, unless the activity turned it off in all its emails: the page follows the emails.
+    from utils import activity_shows_qr
+    show_qr = activity_shows_qr(hockey_pass.activity)
+    qr_data = base64.b64encode(generate_qr_code_image(pass_code)).decode() if show_qr else ""
 
     # ✅ Pass fallback admin email for correct "Par" display
     history = get_pass_history_data(pass_code, fallback_admin_email=session.get("admin"))
@@ -7524,6 +7533,7 @@ def show_pass(pass_code):
         "pass.html",
         hockey_pass=hockey_pass,
         qr_data=qr_data,
+        show_qr=show_qr,
         history=history,
         is_admin=is_admin,
         settings=settings_raw,
@@ -7629,9 +7639,9 @@ def cancel_slot_booking(pass_code, booking_id):
                              player=passport.user.name if passport.user else "")
         if late:
             flash(f"Séance annulée. À moins de {get_slot_cancel_hours()} heures de la séance, "
-                  "la présence n'est pas remise sur votre passeport.", "warning")
+                  "elle n'est pas remise sur votre passeport.", "warning")
         else:
-            flash("Séance annulée. Votre présence est remise sur votre passeport.", "success")
+            flash("Séance annulée et remise sur votre passeport.", "success")
     else:
         flash("Cette réservation a déjà été annulée.", "warning")
 
@@ -13957,12 +13967,12 @@ def email_preview(activity_id):
         # Sample history, in the {label, date, by} shape utils._build_history_rows() produces
         # for real sends, so the preview shows the same table customers receive.
         base_context['history_rows'] = [
-            {'label': 'Passeport émis', 'date': '9 janv., 09:14', 'by': 'kdresdell'},
-            {'label': 'Paiement reçu', 'date': '10 janv., 11:02', 'by': 'minipass-bot'},
+            {'label': 'Passeport créé', 'date': '9 janv., 09:14'},
+            {'label': 'Paiement reçu', 'date': '10 janv., 11:02'},
         ]
         if template_type == 'redeemPass':
             base_context['history_rows'].append(
-                {'label': '1re présence', 'date': '11 janv., 18:30', 'by': 'kdresdell'}
+                {'label': '1re présence', 'date': '11 janv., 18:30'}
             )
         if template_type == 'latePayment':
             # Real history for an unpaid pass has no Paiement row (utils._build_history_rows).
@@ -14159,12 +14169,12 @@ def email_preview_live(activity_id):
 
         # Same {label, date, by} shape as a real send (utils._build_history_rows).
         base_context['history_rows'] = [
-            {'label': 'Passeport émis', 'date': '9 janv., 09:14', 'by': 'kdresdell'},
-            {'label': 'Paiement reçu', 'date': '10 janv., 11:02', 'by': 'minipass-bot'},
+            {'label': 'Passeport créé', 'date': '9 janv., 09:14'},
+            {'label': 'Paiement reçu', 'date': '10 janv., 11:02'},
         ]
         if template_type == 'redeemPass':
             base_context['history_rows'].append(
-                {'label': '1re présence', 'date': '11 janv., 18:30', 'by': 'kdresdell'}
+                {'label': '1re présence', 'date': '11 janv., 18:30'}
             )
         if template_type == 'latePayment':
             # Real history for an unpaid pass has no Paiement row (utils._build_history_rows).
@@ -14522,12 +14532,12 @@ def test_email_template(activity_id):
             # Every pass template carries the history table, in the same {label, date, by}
             # shape a real send builds (utils._build_history_rows).
             base_context['history_rows'] = [
-                {'label': 'Passeport émis', 'date': '9 janv., 09:14', 'by': 'kdresdell'},
-                {'label': 'Paiement reçu', 'date': '10 janv., 11:02', 'by': 'minipass-bot'},
+                {'label': 'Passeport créé', 'date': '9 janv., 09:14'},
+                {'label': 'Paiement reçu', 'date': '10 janv., 11:02'},
             ]
             if template_type == 'redeemPass':
                 base_context['history_rows'].append(
-                    {'label': '1re présence', 'date': '11 janv., 18:30', 'by': 'kdresdell'}
+                    {'label': '1re présence', 'date': '11 janv., 18:30'}
                 )
             if template_type == 'latePayment':
                 # Real history for an unpaid pass has no Paiement row (utils._build_history_rows).
