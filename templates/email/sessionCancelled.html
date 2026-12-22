@@ -2,7 +2,7 @@
 {% extends "email/_base.html" %}
 {% from "email/components.html" import button, credit_line, session_rows %}
 
-{% set preheader = 'Votre présence est remise sur votre passeport.' if session_refunded else 'Votre place est libérée.' %}
+{% set preheader = 'La séance est remise sur votre passeport.' if session_refunded else 'Votre place est libérée.' %}
 {% set photo_eyebrow = 'Séance annulée · ' ~ activity_name %}
 {% set photo_headline = session.headline %}
 {% set photo_subline = session.place %}

@@ -62,7 +62,7 @@ EMAIL_TEXT_VARIABLES = [
     ("organization_name", "Your organization's name"),
     ("amount", "Amount as a number, e.g. for '%.2f'|format(amount)"),
     ("amount_display", "Amount preformatted for display, e.g. 50,00 $"),
-    ("credits_remaining", "Présences left on the passport"),
+    ("credits_remaining", "Séances left on the passport"),
     ("event_date", "Today's date when the email is sent, e.g. 27 septembre"),
     ("event_time", "The time when the email is sent, e.g. 19 h 30"),
     ("is_paid", "True when the passport is paid"),

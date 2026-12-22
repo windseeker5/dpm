@@ -522,6 +522,8 @@ class ActivitySlot(db.Model):
     court = db.Column(db.String(40), nullable=False, default="", server_default="")  # "Terrain"
     status = db.Column(db.String(20), nullable=False, default="active", server_default="active")
     # Values: "active" | "cancelled". Never hard-delete a slot that has bookings.
+    # UTC, when the organizer got the "Session not full" email (24 h before). Sent once.
+    not_full_alert_dt = db.Column(db.DateTime, nullable=True)
 
     created_dt = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))  # UTC-aware
     created_by = db.Column(db.Integer, db.ForeignKey("admin.id"), nullable=True)

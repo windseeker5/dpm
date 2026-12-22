@@ -16,9 +16,9 @@
   {'label': 'Prix', 'value': money(pass_data.sold_amt)},
   {'label': 'Paiement', 'value': status_pill(pass_data.paid, 'Reçu', 'En attente')},
 ] %}
-{# "Présences restantes" only when the passport can be used more than once — a one-use passport
+{# "Séances restantes" only when the passport can be used more than once — a one-use passport
    (a donation, a concert, a dinner) has nothing useful to count. #}
-{% if (total and total > 1) or (pass_data.uses_remaining or 0) > 1 %}{% set _ = facts.append({'label': 'Présences restantes', 'value': credit_line(pass_data.uses_remaining, total)}) %}{% endif %}
+{% if (total and total > 1) or (pass_data.uses_remaining or 0) > 1 %}{% set _ = facts.append({'label': 'Séances restantes', 'value': credit_line(pass_data.uses_remaining, total)}) %}{% endif %}
 {% if location %}{% set _ = facts.append({'label': 'Lieu', 'value': location}) %}{% endif %}
 
 <tr>
@@ -66,7 +66,7 @@
   <td class="mp-pad" style="padding:0 32px;">
     {% set history_items = [] %}
     {% for e in history_rows %}
-      {% set _ = history_items.append({'label': e.label, 'value': e.date, 'sub': e.by}) %}
+      {% set _ = history_items.append({'label': e.label, 'value': e.date}) %}
     {% endfor %}
     {{ section_card('Historique', history_items, muted=True) }}
   </td>

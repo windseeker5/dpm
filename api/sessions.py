@@ -36,7 +36,40 @@ BOOKING_PROBLEMS = {
 # Rules, shared with the Edit Activity form in app.py
 # ---------------------------------------------------------------------------
 
-def save_new_session(activity, starts_at, capacity, location="", court=""):
+# How long a session lasts, in minutes: the choices of the Length field. The calendar event
+# in the players' emails ends at starts_at + this. Sessions saved before the field existed
+# have no end time and count as an hour.
+DEFAULT_SESSION_MINUTES = 60
+SESSION_LENGTHS = list(range(30, 241, 15))
+
+
+def length_label(minutes):
+    """"45 min", "1 hour", "1 h 30 min", "2 hours"."""
+    hours, rest = divmod(minutes, 60)
+    if not hours:
+        return f"{rest} min"
+    if not rest:
+        return f"{hours} hour{'s' if hours > 1 else ''}"
+    return f"{hours} h {rest} min"
+
+
+def session_minutes(slot):
+    """The length of a saved session, in minutes."""
+    if slot is None or not slot.ends_at:
+        return DEFAULT_SESSION_MINUTES
+    return max(1, int((slot.ends_at - slot.starts_at).total_seconds() // 60))
+
+
+def read_minutes(value):
+    """The Length field, or an hour when it is missing or not one of the choices."""
+    try:
+        minutes = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_SESSION_MINUTES
+    return minutes if minutes in SESSION_LENGTHS else DEFAULT_SESSION_MINUTES
+
+
+def save_new_session(activity, starts_at, capacity, location="", court="", minutes=DEFAULT_SESSION_MINUTES):
     """Add a session. Returns False when the same one already exists. Does not commit.
 
     A cancelled session keeps its row (its bookings point to it), and the database allows only
@@ -52,8 +85,11 @@ def save_new_session(activity, starts_at, capacity, location="", court=""):
             return False
         slot.status = "active"
         slot.capacity = max(1, capacity, slot.seats_taken or 0)
+        slot.ends_at = starts_at + timedelta(minutes=minutes)
+        slot.not_full_alert_dt = None
         return True
     db.session.add(ActivitySlot(activity_id=activity.id, starts_at=starts_at, capacity=max(1, capacity),
+                                ends_at=starts_at + timedelta(minutes=minutes),
                                 seats_taken=0, status="active", location=location, court=court))
     db.session.flush()
     return True
@@ -106,13 +142,14 @@ def cancel_session(slot, reason="slot_cancelled"):
     return released
 
 
-def notify_cancelled(released):
-    """Email the players of cancelled bookings. Call it AFTER committing."""
+def notify_cancelled(released, reason=""):
+    """Email the players of cancelled bookings. Call it AFTER committing.
+    reason: what the organizer typed when cancelling the session, shown in the email."""
     app = current_app._get_current_object()
     for refunded in (True, False):
         notify_session_event(app, "sessionCancelled",
                              [booking_id for booking_id, was in released if was == refunded],
-                             refunded=refunded, late=False)
+                             refunded=refunded, late=False, reason=reason)
 
 
 # ---------------------------------------------------------------------------
@@ -233,10 +270,11 @@ def session_list(activity):
                 "data-session-edit": url_for("sessions.edit", slot_id=slot.id),
                 "data-date": slot.starts_at.strftime("%Y-%m-%d"), "data-time": slot.starts_at.strftime("%H:%M"),
                 "data-location": slot.location or "", "data-court": slot.court or "",
-                "data-capacity": slot.capacity, "data-booked": booked,
+                "data-capacity": slot.capacity, "data-booked": booked, "data-minutes": session_minutes(slot),
             },
             "cancel": {
                 "data-variant": "destructive", "data-session-confirm": url_for("sessions.cancel", slot_id=slot.id),
+                **({"data-reason": ""} if booked else {}),
                 "data-title": "Cancel this session?", "data-confirm": "Cancel session",
                 "data-description": f"{_when(slot)}. " + (
                     "Nobody is booked." if not booked else
@@ -259,6 +297,7 @@ def session_list(activity):
              "count": past.count(), "active": show_past},
         ],
         "defaults": {"location": last.location if last else "", "capacity": last.capacity if last else 4,
+                     "minutes": session_minutes(last),
                      "min_date": now.strftime("%Y-%m-%d")},
         "passports": sorted(
             ({"id": p.id, "label": f"{(p.user.name if p.user else None) or 'Anonymous'}: {_passport_label(p, None)}"
@@ -269,7 +308,8 @@ def session_list(activity):
 
 @sessions_bp.app_context_processor
 def _session_list_for_templates():
-    return {"session_list": session_list}
+    return {"session_list": session_list, "session_lengths": [(m, length_label(m)) for m in SESSION_LENGTHS],
+            "default_session_minutes": DEFAULT_SESSION_MINUTES}
 
 
 # ---------------------------------------------------------------------------
@@ -320,7 +360,8 @@ def add(activity_id):
     else:
         try:
             added = save_new_session(activity, starts_at, capacity,
-                                     request.form.get("location"), request.form.get("court"))
+                                     request.form.get("location"), request.form.get("court"),
+                                     read_minutes(request.form.get("minutes")))
             if added:
                 _log(f"Session added to {activity.name}: {starts_at:%Y-%m-%d %H:%M}")
             db.session.commit()
@@ -358,7 +399,10 @@ def edit(slot_id):
         return _back(slot.activity_id, slot)
 
     old_place = format_slot_place(slot)
+    if starts_at != slot.starts_at:
+        slot.not_full_alert_dt = None   # a new date gets its own "not full" alert
     slot.starts_at, slot.capacity = starts_at, capacity
+    slot.ends_at = starts_at + timedelta(minutes=read_minutes(request.form.get("minutes")))
     slot.location = clean_session_text(request.form.get("location"), 150)
     slot.court = clean_session_text(request.form.get("court"), 40)
     new_place = format_slot_place(slot)
@@ -390,10 +434,12 @@ def cancel(slot_id):
     if slot.status != "active":
         flash("This session is already cancelled.", "warning")
         return _back(slot.activity_id)
+    reason = clean_session_text(request.form.get("reason"), 200)
     released = cancel_session(slot)
-    _log(f"Session cancelled in {slot.activity.name}: {slot.starts_at:%Y-%m-%d %H:%M}, {len(released)} booked")
+    _log(f"Session cancelled in {slot.activity.name}: {slot.starts_at:%Y-%m-%d %H:%M}, {len(released)} booked"
+         + (f", reason: {reason}" if reason else ""))
     db.session.commit()
-    notify_cancelled(released)
+    notify_cancelled(released, reason)
     flash("Session cancelled.", "success")
     return _back(slot.activity_id)
 

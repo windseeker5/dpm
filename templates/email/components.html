@@ -341,11 +341,14 @@
 {% elif session.place %}
   {% set _ = items.append({'label': 'Lieu', 'value': session.place | e}) %}
 {% endif %}
+{% if session.reason %}{% set _ = items.append({'label': 'Raison', 'value': session.reason | e}) %}{% endif %}
+{#- Two links: Google opens its own "add event" page in one tap (most people read this in
+    Gmail on a phone); the .ics file is for Apple, Outlook and every other calendar. -#}
 {% if session.calendar_url %}
-  {% set agenda %}<a href="{{ session.calendar_url }}" style="color:{{ C_INK }}; text-decoration:underline;">Ajouter à mon agenda</a>{% endset %}
+  {% set agenda %}{% if session.google_calendar_url %}<a href="{{ session.google_calendar_url }}" style="color:{{ C_INK }}; text-decoration:underline; white-space:nowrap;">Google Agenda</a><br>{% endif %}<a href="{{ session.calendar_url }}" style="color:{{ C_INK }}; text-decoration:underline; white-space:nowrap;">{{ 'Apple ou Outlook' if session.google_calendar_url else 'Ajouter à mon agenda' }}</a>{% endset %}
   {% set _ = items.append({'label': 'Agenda', 'value': agenda}) %}
 {% endif %}
 {% if session.deadline %}{% set _ = items.append({'label': 'Annulation possible', 'value': "jusqu'au " ~ session.deadline}) %}{% endif %}
-{% if credits is not none %}{% set _ = items.append({'label': 'Présences restantes', 'value': credits}) %}{% endif %}
+{% if credits is not none %}{% set _ = items.append({'label': 'Séances restantes', 'value': credits}) %}{% endif %}
 {{ section_card('Votre séance', items) }}
 {%- endmacro %}

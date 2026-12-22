@@ -5316,6 +5316,21 @@ def _sqlite_default_literal(column, dialect):
     return None
 
 
+def task66_add_session_not_full_alert(cursor):
+    """Remember when the organizer got the "Session not full" email, so it is sent only once."""
+    log("📍", "TASK 66: Adding the 'not full' alert date to sessions", Colors.BLUE)
+
+    if not check_table_exists(cursor, 'activity_slot'):
+        log("⏭️ ", "  activity_slot table doesn't exist, skipping", Colors.YELLOW)
+        return True
+    if check_column_exists(cursor, 'activity_slot', 'not_full_alert_dt'):
+        log("⏭️ ", "  Column 'not_full_alert_dt' already exists", Colors.YELLOW)
+        return True
+    cursor.execute("ALTER TABLE activity_slot ADD COLUMN not_full_alert_dt DATETIME")
+    log("✅", "  Added column 'not_full_alert_dt' to activity_slot", Colors.GREEN)
+    return True
+
+
 def task62_add_columns_missing_from_models(cursor):
     """Compare every table and column in models.py with the database and add what is missing.
 
@@ -5459,6 +5474,7 @@ def main():
         ("Financial Views: Ticket or Donation", task63_transactions_detail_ticket_or_donation),
         ("Shop: Custom Pages", task64_add_shop_page_tables),
         ("Sessions: Place, Court, Reminder", task65_add_session_place),
+        ("Sessions: Not Full Alert", task66_add_session_not_full_alert),
         # After every hand-written task, so it only catches columns none of them added.
         ("Columns Missing From models.py", task62_add_columns_missing_from_models),
         # Runs last so it verifies the final schema; earlier it checked for columns

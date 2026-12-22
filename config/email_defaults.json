@@ -37,7 +37,7 @@
   "redeemPass": {
     "subject": "Merci d'être là — {{ activity_name }}",
     "title": "Merci d'être là!",
-    "admin_message": "<p>Bonjour <strong>{{ user_name }}</strong>,</p><p>Votre passeport <strong>{{ activity_name }}</strong> vient d'être utilisé le <strong>{{ event_date }}</strong> à <strong>{{ event_time }}</strong>.{% if credits_remaining %} Il vous reste <strong>{{ credits_remaining }} {{ 'présence' if credits_remaining == 1 else 'présences' }}</strong> sur votre passeport.{% endif %}</p>{% if not is_paid %}<p>Il reste <strong>{{ amount_display }}</strong> à payer{% if payment_email %} par virement Interac à <strong>{{ payment_email }}</strong>{% endif %}.</p>{% endif %}<p><strong>L'équipe {{ organization_name }}</strong></p>",
+    "admin_message": "<p>Bonjour <strong>{{ user_name }}</strong>,</p><p>Votre passeport <strong>{{ activity_name }}</strong> vient d'être utilisé le <strong>{{ event_date }}</strong> à <strong>{{ event_time }}</strong>.{% if credits_remaining %} Il vous reste <strong>{{ credits_remaining }} {{ 'séance' if credits_remaining == 1 else 'séances' }}</strong> sur votre passeport.{% endif %}</p>{% if not is_paid %}<p>Il reste <strong>{{ amount_display }}</strong> à payer{% if payment_email %} par virement Interac à <strong>{{ payment_email }}</strong>{% endif %}.</p>{% endif %}<p><strong>L'équipe {{ organization_name }}</strong></p>",
     "cta_text": "Voir mon passeport",
     "cta_url": "https://minipass.me/my-passes"
   },

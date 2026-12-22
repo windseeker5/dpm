@@ -15,6 +15,11 @@
 {% macro session_fields(prefix, defaults={}) %}
 {{ text_input(id=prefix ~ "-date", name="date", label="Date", type="date", attrs={"required": "required"}) }}
 {{ text_input(id=prefix ~ "-time", name="time", label="Time", type="time", attrs={"required": "required"}) }}
+{% set chosen = defaults.minutes or default_session_minutes %}
+{% call select(id=prefix ~ "-minutes", name="minutes", label="Length",
+               description="The calendar event in the attendees' emails lasts this long.") %}
+  {% for minutes, label in session_lengths %}<option value="{{ minutes }}"{% if minutes == chosen %} selected{% endif %}>{{ label }}</option>{% endfor %}
+{% endcall %}
 {{ text_input(id=prefix ~ "-location", name="location", label="Place", value=defaults.location, attrs={"maxlength": "150"}) }}
 {{ text_input(id=prefix ~ "-court", name="court", label="Terrain (optional)", attrs={"maxlength": "40"}) }}
 {{ text_input(id=prefix ~ "-capacity", name="capacity", label="Spots", type="number", value=defaults.capacity,
@@ -155,6 +160,12 @@
     <div class="mp-alert-dialog__body">
       <h2 id="sessionConfirmTitle" class="mp-alert-dialog__title"></h2>
       <p id="sessionConfirmText" class="mp-alert-dialog__description"></p>
+      {# Only when cancelling a session with attendees: their email says why. #}
+      <div id="sessionReasonRow" class="mt-3 text-start" hidden>
+        {{ text_input(id="sessionReason", name="reason", label="Reason (optional)",
+                      description="In French, shown in the attendees' email. Example: Terrain fermé pour entretien.",
+                      attrs={"maxlength": "200", "disabled": "disabled"}) }}
+      </div>
     </div>
     <div class="mp-alert-dialog__footer">
       {{ button("Keep", variant="outline", attrs={"onclick": "this.closest('dialog').close()"}) }}
@@ -181,6 +192,10 @@ document.addEventListener('DOMContentLoaded', function () {
       byId('sessionConfirmTitle').textContent = confirm.dataset.title;
       byId('sessionConfirmText').textContent = confirm.dataset.description;
       byId('sessionConfirmButton').textContent = confirm.dataset.confirm;
+      const askReason = 'reason' in confirm.dataset;
+      byId('sessionReasonRow').hidden = !askReason;
+      byId('sessionReason').disabled = !askReason;
+      byId('sessionReason').value = '';
       dialog.showModal();
     }
     if (post) saveInPlace(post);
@@ -235,7 +250,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const booked = parseInt(item.dataset.booked, 10);
     original = { location: item.dataset.location, court: item.dataset.court, booked: booked };
     byId('editSessionDialog').querySelector('form').action = item.dataset.sessionEdit;
-    ['date', 'time', 'location', 'court', 'capacity'].forEach(function (key) {
+    ['date', 'time', 'minutes', 'location', 'court', 'capacity'].forEach(function (key) {
       byId('edit-session-' + key).value = item.dataset[key];
     });
     // People booked this date and time, so only the place and the spots can still change.
