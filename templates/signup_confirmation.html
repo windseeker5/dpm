@@ -11,6 +11,16 @@
 {% block content %}
 {% set is_paid = signup.paid %}
 {% set awaiting_interac = signup.payment_method != 'stripe' and not signup.paid %}
+{# A session picked at signup holds the seat before any payment. pay_before: only when the
+   activity frees unpaid spots. #}
+{% set place_held = activity.workflow_type == 'payment_first' and signup.slot_booking and signup.slot_booking.status in ('held', 'confirmed') %}
+{% if place_held and pay_before %}
+{% set place_note = 'Votre place est réservée. Payez avant le ' ~ pay_before | replace(' h ', '\u00a0h\u00a0') ~ ' pour la garder et activer votre passeport.' %}
+{% elif place_held %}
+{% set place_note = 'Votre place est réservée. Il reste à activer votre passeport par virement Interac.' %}
+{% else %}
+{% set place_note = 'Votre place sera confirmée dès la réception du paiement.' %}
+{% endif %}
 
 <div class="mp-shop-hero">
   {{ status_mark("ti-check", variant="success") }}
@@ -75,10 +85,10 @@
       label="Code de référence",
       copy_label="Copier le code",
       copied_label="Copié",
-      hint="Inscrivez ce code dans le champ « Message au destinataire » de votre virement — pas dans la question de sécurité. Votre place sera confirmée dès la réception du paiement."
+      hint="Inscrivez ce code dans le champ « Message au destinataire » de votre virement — pas dans la question de sécurité. " ~ place_note
     ) }}
     {% elif awaiting_interac %}
-    <p class="text-secondary small mb-0">Votre place sera confirmée dès la réception du paiement.</p>
+    <p class="text-secondary small mb-0">{{ place_note }}</p>
     {% elif activity.uses_scheduling and not signup.slot_booking %}
     <p class="text-secondary small mb-0">
       Un lien pour réserver votre séance vous sera envoyé par courriel.

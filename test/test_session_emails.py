@@ -154,12 +154,30 @@ class SessionEmailTests(unittest.TestCase):
                 self.assertNotIn(word, subject.lower())
             self.assertFalse([w for w in subject.split() if len(w) > 4 and w.isupper()], subject)
 
-    def test_unsubscribed_player_gets_nothing(self):
+    def test_unsubscribed_player_still_gets_passport_payment_and_session_emails(self):
         self.user.email_opt_out = True
         db.session.commit()
         for kind in ALL:
-            self.assertIsNone(self._send(kind))
-        self.assertEqual(EmailLog.query.count(), 0)
+            self.assertIsNotNone(self._send(kind), kind)
+        for kind in sorted(utils.EMAIL_TEMPLATE_TYPES) + ["email/order_paid.html", "email/cart_order_placed.html"]:
+            self.assertEqual(utils.opt_out_applies(kind), kind == "survey_invitation", kind)
+
+    def test_unsubscribed_player_gets_no_announcement(self):
+        jobs = [{"to_email": self.user.email.upper(), "html_body": "<p>Nouvelles</p>"}]
+
+        def announce():
+            FakeSMTP.sent = []
+            with mock.patch("threading.Thread", lambda target: mock.Mock(start=target)), mock.patch("time.sleep"):
+                utils.send_bulk_sequential(self.app, jobs, "Nouvelles", activity=self.activity)
+            return len(FakeSMTP.sent)
+
+        self.assertEqual(announce(), 1)
+        logged = EmailLog.query.count()
+        self.user.email_opt_out = True
+        db.session.commit()
+        self.assertEqual(announce(), 0)
+        self.assertFalse(utils.send_email("Nouvelles", self.user.email, html_body="<p>x</p>"))
+        self.assertEqual(EmailLog.query.count(), logged, "skipped, not logged as a failure")
 
     def test_place_cannot_inject_html_or_headers(self):
         self.slot.location = utils.clean_session_text("Gym\r\nBcc: x <script>a</script>", 150)
@@ -298,6 +316,44 @@ class SessionEmailTests(unittest.TestCase):
                 db.session.delete(signup.slot_booking)
                 db.session.commit()
                 self.assertNotIn("Votre séance", self._part(self._signup_email(signup), "text/html"))
+
+    def _stored_signup_text(self, **changes):
+        """What every activity has: its own stored copy of the standard text."""
+        copy = {**get_default_email_templates()["signup_payment_first"], **changes}
+        self.activity.email_templates = {"signup_payment_first": copy}
+        db.session.commit()
+
+    def test_pay_first_email_says_reserved_only_when_a_session_was_picked(self):
+        self._stored_signup_text()
+        signup = self._unpaid(None)
+        text = self._part(self._signup_email(signup), "text/plain")
+        self.assertIn("Votre place est réservée", text)
+        self.assertNotIn("presque réservée", text)
+        self.assertNotIn("Pour réserver votre place", text)
+        db.session.delete(signup.slot_booking)
+        db.session.commit()
+        text = self._part(self._signup_email(signup), "text/plain")
+        self.assertIn("Votre place est presque réservée", text)
+        self.assertNotIn("Votre place est réservée", text)
+
+    def test_the_organizers_own_words_are_never_replaced(self):
+        self._stored_signup_text(title="Bienvenue au club")
+        text = self._part(self._signup_email(self._unpaid(None)), "text/plain")
+        self.assertIn("Bienvenue au club", text)
+        self.assertIn("Il reste à activer votre passeport", text)
+
+    def test_text_version_without_the_html_library_is_still_the_message(self):
+        with mock.patch.dict(sys.modules, {"bs4": None}):
+            message = self._signup_email(self._unpaid(None))
+        text = self._part(message, "text/plain")
+        self.assertIn("Votre place est réservée", text)
+        self.assertIn("virement Interac", text)
+        self.assertNotIn("digital pass", text)
+        self.assertNotIn("<p>", text)
+
+    def test_the_html_library_is_installed_on_servers(self):
+        with open(os.path.join(APP_DIR, "requirements.txt"), encoding="utf-8") as f:
+            self.assertIn("beautifulsoup4==", f.read())
 
     def test_limit_is_local_time_and_never_after_the_session(self):
         signup = self._unpaid(24)

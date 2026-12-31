@@ -243,7 +243,7 @@ Already implemented; do not break:
 - `List-Unsubscribe` + `List-Unsubscribe-Post` headers.
 - `Message-ID` with microsecond precision.
 - `multipart/alternative` with a real `text/plain` fallback.
-- Physical address and unsubscribe link in footer.
+- Physical address and unsubscribe link in footer. Unsubscribing stops announcements and surveys only, never passport, payment, session or order emails (`utils.opt_out_applies()`).
 - DKIM, SPF, DMARC aligned with the `From` domain.
 
 ## Testing

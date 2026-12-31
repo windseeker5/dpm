@@ -180,7 +180,6 @@ def _player_row(booking, slot, over):
     passport, signup, user = booking.passport, booking.signup, booking.user
     name = (user.name if user else None) or "Anonymous"
     paid = bool(passport.paid if passport else signup and signup.paid)
-    no_email = bool(user and user.email_opt_out)
 
     # On game day Check in is a button on the row. Any other day it waits in the menu.
     can_check_in = bool(passport) and not booking.attended_dt
@@ -209,20 +208,18 @@ def _player_row(booking, slot, over):
     if not over and not booking.attended_dt:
         gives_back = "The spot opens up and the session goes back on their passport. " if booking.credit_consumed \
             else "The spot opens up. "
-        emailed = ("They are unsubscribed, so they will not get an email." if no_email
-                   else "They will get a cancellation email.")
         if actions:
             actions.append({"type": "separator"})
         actions.append({"label": "Remove attendee", "icon": '<i class="ti ti-trash"></i>', "attrs": {
             "data-variant": "destructive",
             "data-session-confirm": url_for("sessions.remove_player", booking_id=booking.id),
-            "data-title": f"Remove {name}?", "data-description": gives_back + emailed,
+            "data-title": f"Remove {name}?", "data-description": gives_back + "They will get a cancellation email.",
             "data-confirm": "Remove attendee"}})
 
     return {
         "id": f"booking-{booking.id}", "name": name, "label": _passport_label(passport, signup),
         "url": url_for("show_pass", pass_code=passport.pass_code) if passport else None,
-        "paid": paid, "no_email": no_email, "checked_in": bool(booking.attended_dt),
+        "paid": paid, "checked_in": bool(booking.attended_dt),
         "check_in": check_in if can_check_in and game_day else None, "actions": actions,
     }
 
@@ -584,7 +581,7 @@ def send_my_link(activity_id):
             ActivitySlot.starts_at >= local_now()).exists()
         passports = Passport.query.join(User, User.id == Passport.user_id).filter(
             Passport.activity_id == activity_id, db.func.lower(User.email) == address,
-            User.email_opt_out.is_(False), db.or_(Passport.uses_remaining > 0, has_upcoming),
+            db.or_(Passport.uses_remaining > 0, has_upcoming),
         ).order_by(Passport.created_dt.desc()).limit(5).all()
         if passports:
             notify_pass_event_bulk(current_app._get_current_object(), event_type="pass_created", passports=passports)

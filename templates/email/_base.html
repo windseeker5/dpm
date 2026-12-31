@@ -142,7 +142,7 @@
               {% endif %}
               <div>{{ organization_name }}{% if organization_address %} · {{ organization_address }}{% endif %}</div>
               <div style="padding-top:6px;">
-                {% if unsubscribe_url %}<a href="{{ unsubscribe_url }}" style="color:{{ c_label }}; text-decoration:underline;">Se désabonner</a>{% endif %}
+                {% if unsubscribe_url %}<a href="{{ unsubscribe_url }}" style="color:{{ c_label }}; text-decoration:underline;">Se désabonner des annonces</a>{% endif %}
                 {% if unsubscribe_url and privacy_url %} · {% endif %}
                 {% if privacy_url %}<a href="{{ privacy_url }}" style="color:{{ c_label }}; text-decoration:underline;">Politique de confidentialité</a>{% endif %}
               </div>

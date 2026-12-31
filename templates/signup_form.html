@@ -386,6 +386,8 @@
                       </div>
                     </div>
 
+                    {# With sessions, a picked seat is held before payment: only the passport waits for it. #}
+                    {% set after_payment = 'Votre passeport sera activé après réception du paiement.' if activity.uses_scheduling else 'Votre place sera confirmée après réception du paiement.' %}
                     {% if activity.accept_credit_card %}
                     {{ payment_method_cards(
                       name="payment_method",
@@ -395,7 +397,7 @@
                         {
                           "value": "interac",
                           "title": "Virement Interac",
-                          "description": "Votre place sera confirmée après réception du paiement." if activity.workflow_type == "payment_first" else "Les instructions suivront après l’approbation.",
+                          "description": after_payment if activity.workflow_type == "payment_first" else "Les instructions suivront après l’approbation.",
                           "image": url_for('static', filename='images/interac-logo.jpg'),
                           "image_alt": ""
                         },
@@ -417,7 +419,7 @@
                         <strong class="d-block">Paiement par virement Interac</strong>
                         <span class="small">
                           {% if activity.workflow_type == 'payment_first' %}
-                          Les instructions vous seront envoyées par courriel. Votre place sera confirmée après réception du paiement.
+                          Les instructions vous seront envoyées par courriel. {{ after_payment }}
                           {% else %}
                           Les instructions vous seront envoyées par courriel après l’approbation de votre demande.
                           {% endif %}
