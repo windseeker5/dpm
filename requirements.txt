@@ -28,6 +28,7 @@ pytz==2026.1.post1
 aiohttp==3.13.3     # Async HTTP client for AI providers
 
 premailer==3.10.0
+beautifulsoup4==4.15.0  # Plain-text version of every email (utils.send_email)
 requests==2.32.5
 python-dotenv==1.2.2
 marshmallow==4.2.2

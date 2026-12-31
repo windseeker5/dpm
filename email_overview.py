@@ -135,10 +135,16 @@ def email_overview(activity, defaults, *, consolidate, session_note, cancel_hour
                     ("An unpaid spot is freed (only with \"Free unpaid spots\" on)",
                      session_note(kind, unpaid=True)),
                 ]
+            when = WHEN[kind].format(days=reminder_days)
+            if (kind == "signup_payment_first" and getattr(activity, "uses_scheduling", False)
+                    and _same(mine["title"], base["title"])):
+                # utils_email_defaults.apply_place_held_text()
+                when += (" When they picked a session, the standard text says "
+                         "« Votre place est réservée » instead.")
             emails.append({
                 "kind": kind,
                 "name": NAMES[kind],
-                "when": WHEN[kind].format(days=reminder_days),
+                "when": when,
                 "changed": any(not _same(mine[f], base[f]) for f in FIELDS),
                 "subject": render_email_text(mine["subject"], context),
                 "title": render_email_text(mine["title"], context),

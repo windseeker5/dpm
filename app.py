@@ -3607,7 +3607,7 @@ def signup_thank_you(token):
 
     # The reference code is only for the rare case where another unpaid signup has the same
     # name AND amount — the same rule the signup email uses (utils.notify_signup_event).
-    from utils import has_conflicting_unpaid_signup
+    from utils import has_conflicting_unpaid_signup, pay_before_label
     needs_signup_code = (
         activity.workflow_type == 'payment_first'
         and has_conflicting_unpaid_signup(signup, activity, earlier_only=True)
@@ -3618,6 +3618,7 @@ def signup_thank_you(token):
                           activity=activity,
                           settings=settings,
                           needs_signup_code=needs_signup_code,
+                          pay_before=pay_before_label([signup]),
                           format_slot_label=format_slot_label)
 
 
@@ -13931,6 +13932,7 @@ def email_preview(activity_id):
         base_context['organization_name'] = get_setting('ORG_NAME', 'minipass')
         # Activity object for location display
         base_context['activity'] = activity
+        base_context.update(sample_session_context(activity, template_type))
 
     # Add email blocks for templates that need them
     elif template_type in ['newPass', 'paymentReceived', 'redeemPass', 'latePayment'] or template_type in SESSION_EMAIL_TYPES:
@@ -14210,6 +14212,7 @@ def email_preview_live(activity_id):
         display_email = get_setting("DISPLAY_PAYMENT_EMAIL")
         base_context['payment_email'] = display_email if display_email else get_setting('MAIL_USERNAME', 'paiement@minipass.me')
         base_context['organization_name'] = get_setting('ORG_NAME', 'minipass')
+        base_context.update(sample_session_context(activity, template_type))
 
     # Create temporary customizations from form data without saving to database
     live_customizations = {}
@@ -14577,6 +14580,7 @@ def test_email_template(activity_id):
             display_email = get_setting("DISPLAY_PAYMENT_EMAIL")
             base_context['payment_email'] = display_email if display_email else get_setting('MAIL_USERNAME', 'paiement@minipass.me')
             base_context['organization_name'] = get_setting('ORG_NAME', 'minipass')
+            base_context.update(sample_session_context(activity, template_type))
 
         # Get merged context with customizations (preserves email blocks)
         context = get_email_context(activity, template_type, base_context)
@@ -14759,99 +14763,34 @@ def delete_activity_logo(activity_id):
 @app.route('/unsubscribe', methods=['GET', 'POST'])
 @csrf.exempt
 def unsubscribe():
-    """Handle email unsubscribe requests"""
+    """Stop announcements and surveys for one address. Passports, payments and sessions still
+    go out: see utils.opt_out_applies()."""
     from models import User
-    import hashlib
-    
+    from utils import unsubscribe_token_email
+
+    # request.values = form + query string. The page's form posts email/token in the body; a
+    # mail client's one-click unsubscribe (RFC 8058, the List-Unsubscribe-Post header) POSTs
+    # "List-Unsubscribe=One-Click" to the header's URL, so email/token are only in the URL.
+    email = request.values.get('email', '').strip().lower()
+    token = request.values.get('token', '')
+
+    def page(state, status=200):
+        return render_template("unsubscribe.html", state=state, email=email, token=token,
+                               settings={s.key: s.value for s in Setting.query.all()},
+                               support_email=get_setting('MAIL_DEFAULT_SENDER', '')), status
+
+    # The signed token from our email link is the only proof the requester owns this
+    # address; without it anyone could opt anyone out.
+    if not email or unsubscribe_token_email(token) != email:
+        return page("invalid", 400)
     if request.method == 'GET':
-        from markupsafe import escape
-        email = escape(request.args.get('email', ''))
-        token = escape(request.args.get('token', ''))
+        return page("ask")
 
-        # Simple unsubscribe form
-        return f'''
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <title>Unsubscribe - Minipass</title>
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <style>
-                body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; 
-                       max-width: 500px; margin: 50px auto; padding: 20px; }}
-                .form {{ background: #f8f9fa; padding: 30px; border-radius: 8px; }}
-                input, button {{ width: 100%; padding: 12px; margin: 10px 0; border: 1px solid #ddd; 
-                                border-radius: 4px; box-sizing: border-box; }}
-                button {{ background: #dc3545; color: white; cursor: pointer; }}
-                button:hover {{ background: #c82333; }}
-                .success {{ color: #28a745; }} .error {{ color: #dc3545; }}
-            </style>
-        </head>
-        <body>
-            <div class="form">
-                <h2>Unsubscribe from Minipass Emails</h2>
-                <p>Enter your email address to opt out of future emails:</p>
-                <form method="POST">
-                    <input type="email" name="email" placeholder="your@email.com" value="{email}" required>
-                    <input type="hidden" name="token" value="{token}">
-                    <button type="submit">Unsubscribe</button>
-                </form>
-                <p><small>This will stop all promotional emails. You may still receive transactional emails related to your purchases.</small></p>
-            </div>
-        </body>
-        </html>
-        '''
-    
-    elif request.method == 'POST':
-        from markupsafe import escape
-        from utils import unsubscribe_token_email
-        # request.values = form + query string. The page's form posts email/token in the body; a
-        # mail client's one-click unsubscribe (RFC 8058, the List-Unsubscribe-Post header) POSTs
-        # "List-Unsubscribe=One-Click" to the header's URL, so email/token are only in the URL.
-        email = request.values.get('email', '').strip().lower()
-        token = request.values.get('token', '')
-        
-        if not email:
-            return "Email address is required", 400
-
-        # The signed token from our email link is the only proof the requester owns this
-        # address; without it anyone could opt anyone out.
-        if unsubscribe_token_email(token) != email:
-            return ("This unsubscribe link is invalid or incomplete. Please use the "
-                    "unsubscribe link at the bottom of a recent email from us."), 400
-        
-        try:
-            # One person has one User row per signup, all sharing the email — opt out every one.
-            User.query.filter(db.func.lower(User.email) == email).update(
-                {"email_opt_out": True}, synchronize_session=False)
-            db.session.commit()
-            message = f"Successfully unsubscribed {escape(email)} from future emails."
-            
-            return f'''
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <title>Unsubscribed - Minipass</title>
-                <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                <style>
-                    body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; 
-                           max-width: 500px; margin: 50px auto; padding: 20px; }}
-                    .success {{ background: #d4edda; padding: 30px; border-radius: 8px; 
-                              color: #155724; border: 1px solid #c3e6cb; }}
-                </style>
-            </head>
-            <body>
-                <div class="success">
-                    <h2>✅ Unsubscribed Successfully</h2>
-                    <p>{message}</p>
-                    <p>If you need to resubscribe in the future, please contact support@minipass.me</p>
-                </div>
-            </body>
-            </html>
-            '''
-            
-        except Exception as e:
-            print(f"Unsubscribe error: {e}")
-            return "An error occurred. Please try again later.", 500
+    # One person has one User row per signup, all sharing the email — opt out every one.
+    User.query.filter(db.func.lower(User.email) == email).update(
+        {"email_opt_out": True}, synchronize_session=False)
+    db.session.commit()
+    return page("done")
 
 
 @app.route('/admin/subscription', methods=['GET', 'POST'])

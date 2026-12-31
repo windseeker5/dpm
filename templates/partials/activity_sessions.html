@@ -86,10 +86,9 @@
               {% else %}<span class="mp-session-player__name">{{ p.name }}</span>{% endif %}
               <span class="mp-session-player__pass">{{ p.label }}</span>
             </div>
-            {% if p.no_email or not p.paid %}
+            {% if not p.paid %}
             <div class="mp-session-player__badges">
-              {% if p.no_email %}<span class="badge bg-secondary-lt text-secondary-lt-fg">No emails</span>{% endif %}
-              {% if not p.paid %}<span class="badge bg-yellow-lt text-yellow-lt-fg">Not paid</span>{% endif %}
+              <span class="badge bg-yellow-lt text-yellow-lt-fg">Not paid</span>
             </div>
             {% endif %}
             <div class="mp-session-player__check-in">

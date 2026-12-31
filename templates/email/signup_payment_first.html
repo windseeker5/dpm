@@ -1,5 +1,6 @@
 {#
-  Pre-registration: the place is held once payment arrives. Accent: amber — something is
+  Pre-registration: the place is held once payment arrives, or already held when the person
+  picked a session (next_session). Accent: amber — something is
   still owed, but nothing has gone wrong.
 
   No passport exists yet, so this email's job is entirely "here is how to pay".
@@ -8,7 +9,7 @@
 {% from "email/components.html" import interac_block, pay_before_notice, session_rows, signup_code_notice %}
 
 {% set accent = '#b26a00' %}
-{% set preheader = 'Envoyez votre virement Interac pour réserver votre place.' %}
+{% set preheader = 'Votre place est réservée. Il reste à envoyer votre virement Interac.' if next_session else 'Envoyez votre virement Interac pour réserver votre place.' %}
 {% set photo_eyebrow = 'Il reste une étape' %}
 
 {% block content %}

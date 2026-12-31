@@ -6,6 +6,24 @@ This module handles loading and providing default email templates for new activi
 import json
 import os
 
+# The pay-first signup email when the person picked a session: that seat is already held, so the
+# standard "almost reserved" would be wrong. Kept out of email_defaults.json because a new
+# activity stores a copy of every entry in that file.
+SIGNUP_PLACE_HELD = {
+    "subject": "{{ activity_name }} : votre place est réservée, il reste le paiement",
+    "title": "Votre place est réservée",
+    "admin_message": "<p>Bonjour <strong>{{ user_name }}</strong>,</p><p>Merci pour votre inscription à <strong>{{ activity_name }}</strong>! Votre place est réservée. Il reste à activer votre passeport par virement Interac (détails ci-dessous). Vous recevrez votre passeport numérique par courriel dès sa réception.</p><p>À bientôt,<br><strong>L'équipe {{ organization_name }}</strong></p>",
+}
+
+
+def apply_place_held_text(context, standard):
+    """Swap in SIGNUP_PLACE_HELD, field by field, only where the text is still the standard one:
+    activities store a copy of the defaults, and an organizer's own words are never replaced."""
+    for field, text in SIGNUP_PLACE_HELD.items():
+        if (context.get(field) or "").split() == (standard.get(field) or "").split():
+            context[field] = text
+
+
 def get_default_email_templates():
     """
     Load default email templates from the config file.

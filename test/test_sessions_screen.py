@@ -159,11 +159,11 @@ class SessionsScreenTests(unittest.TestCase):
         self._post(f"/activity-session/booking/{self.ids[1]}/remove")
         self.assertEqual((self.passport.uses_remaining, len(FakeSMTP.sent)), (5, 1), "a double click gives back once")
 
-    def test_unsubscribed_player_is_removed_without_an_email(self):
+    def test_unsubscribed_player_still_gets_the_cancellation_email(self):
         self.booking.user.email_opt_out = True
         db.session.commit()
         self._post(f"/activity-session/booking/{self.ids[1]}/remove")
-        self.assertEqual((self.booking.status, FakeSMTP.sent), ("cancelled", []))
+        self.assertEqual((self.booking.status, len(FakeSMTP.sent)), ("cancelled", 1))
 
     def test_add_player_books_emails_and_refuses_the_impossible(self):
         other = self._make_passport(uses=1).id

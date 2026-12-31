@@ -1,0 +1,44 @@
+{#
+  Landing page of the "Se désabonner des annonces" link in every email.
+  state: "ask" (before), "done" (after), "invalid" (the signed link is missing or altered).
+  What it promises must match utils.opt_out_applies().
+#}
+{% extends "_public_base.html" %}
+{% from 'macros/buttons.html' import button %}
+{% from 'macros/status_mark.html' import status_mark %}
+
+{# Not a shop page — no cart. #}
+{% set show_shop_nav = false %}
+
+{% block title %}Se désabonner{% endblock %}
+
+{% block content %}
+{% set still_sent = "Vous recevrez toujours vos passeports, vos confirmations de paiement et les courriels de vos séances." %}
+<div class="mp-shop-hero" style="padding-block: 1.5rem;">
+  {% if state == "done" %}
+  {{ status_mark("ti-check", variant="success") }}
+  <h1 class="h2 mb-0">C'est fait</h1>
+  <p class="text-secondary"><span style="overflow-wrap: anywhere;">{{ email }}</span> ne recevra plus nos annonces ni nos sondages.</p>
+  <p class="text-secondary">{{ still_sent }}</p>
+  {% if support_email %}
+  <p class="text-secondary small mt-2">Pour vous réabonner, écrivez-nous&nbsp;: <a href="mailto:{{ support_email }}">{{ support_email }}</a></p>
+  {% endif %}
+
+  {% elif state == "ask" %}
+  {{ status_mark("ti-mail-off") }}
+  <h1 class="h2 mb-0">Ne plus recevoir nos annonces?</h1>
+  <p class="text-secondary"><span style="overflow-wrap: anywhere;">{{ email }}</span> ne recevra plus nos annonces ni nos sondages.</p>
+  <p class="text-secondary">{{ still_sent }}</p>
+  <form method="POST" action="{{ url_for('unsubscribe') }}" class="mt-2 w-100" style="max-width: 20rem;">
+    <input type="hidden" name="email" value="{{ email }}">
+    <input type="hidden" name="token" value="{{ token }}">
+    {{ button("Me désabonner", type="submit", attrs={"class": "w-100"}) }}
+  </form>
+
+  {% else %}
+  {{ status_mark("ti-link-off", variant="warning") }}
+  <h1 class="h2 mb-0">Ce lien ne fonctionne pas</h1>
+  <p class="text-secondary">Utilisez le lien « Se désabonner des annonces » au bas d'un de nos courriels récents.</p>
+  {% endif %}
+</div>
+{% endblock %}

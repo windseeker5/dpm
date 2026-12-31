@@ -2020,6 +2020,20 @@ def unsubscribe_token_email(token):
         return None
 
 
+def opt_out_applies(template_name):
+    """Unsubscribing stops announcements (sent as plain HTML, no template) and surveys only.
+    Everything else answers something the person did (passport, payment, session, order), and
+    until 2026-12 it was blocked too: one click and a player never got a passport again."""
+    return not template_name or template_key(template_name) == "survey_invitation"
+
+
+def has_opted_out(address):
+    """True if the owner of this address unsubscribed. One person has one User row per signup."""
+    from models import User
+    return db.session.query(User.id).filter(
+        db.func.lower(User.email) == (address or "").strip().lower(), User.email_opt_out.is_(True)).first() is not None
+
+
 def has_valid_dkim_from(raw_email, expected_from):
     """True if raw_email carries a valid DKIM signature from the expected sender's domain.
 
@@ -4504,10 +4518,7 @@ def send_email(subject, to_email, template_name=None, context=None, inline_image
                     del part['MIME-Version']
                 clean_mime_headers(part)
 
-    # ✅ Check if user has opted out of emails
-    from models import User
-    email_user = User.query.filter_by(email=to_email).first()
-    if email_user and email_user.email_opt_out:
+    if not operational and opt_out_applies(template_name) and has_opted_out(to_email):
         print(f"⚠️ Email blocked: {to_email} has opted out")
         return False
     
@@ -4747,17 +4758,17 @@ def send_email(subject, to_email, template_name=None, context=None, inline_image
             return '\n'.join(lines)
             
         except ImportError:
-            # Fallback if BeautifulSoup not available
-            return context.get('preview_text', context.get('heading', 'Your digital pass is ready'))
+            # Without the library, still send the message itself: never one generic sentence.
+            # It was missing from requirements.txt until 2026-12, so every live email said
+            # "Your digital pass is ready" in its text version, payment reminders included.
+            logging.error("beautifulsoup4 is not installed: plain-text email reduced to its message")
+            from email_overview import html_to_text
+            parts = [context.get('title') or subject, html_to_text(context.get('admin_message') or html_body)]
+            return '\n\n'.join(part for part in parts if part)
     
     # Generate plain text from HTML content
-    if final_html:
-        plain_text = generate_plain_text(final_html, context)
-    else:
-        plain_text = context.get('preview_text', context.get('heading', 'Your digital pass is ready'))
-        if context.get('body_text'):
-            plain_text = f"{plain_text}\n\n{context.get('body_text')}"
-    
+    plain_text = generate_plain_text(final_html, context)
+
     alt_part.attach(MIMEText(plain_text, "plain", "utf-8"))
     alt_part.attach(MIMEText(final_html, "html", "utf-8"))
     msg.attach(alt_part)
@@ -5117,6 +5128,8 @@ def send_bulk_sequential(app, email_jobs, subject, activity=None, operational=Fa
             for job in email_jobs:
                 to_email = job.get('to_email')
                 html_body = job.get('html_body')
+                if not operational and has_opted_out(to_email):
+                    continue        # unsubscribed: not a failure, so nothing to log
 
                 try:
                     result = send_email(
@@ -5464,7 +5477,8 @@ def notify_signup_event(app, *, signup, activity, timestamp=None):
     # Build base context for custom templates
     base_context = {
         "user_name": signup.user.name,
-        "activity_name": activity.name
+        "activity_name": activity.name,
+        "next_session": get_signup_session_data(signup),
     }
 
     # Add payment-first specific context
@@ -5511,7 +5525,7 @@ def notify_signup_event(app, *, signup, activity, timestamp=None):
         "title": title,
         "admin_message": admin_message,
         "logo_url": "/static/minipass_logo.png",
-        "next_session": get_signup_session_data(signup),
+        "next_session": base_context["next_session"],
         # CRITICAL: Flag to prevent send_email_async from re-applying get_email_context()
         "_skip_email_context": True
     }
@@ -6166,8 +6180,6 @@ def _send_session_emails(template_type, booking_ids, delay=0.3, **options):
             booking = db.session.get(SlotBooking, booking_id)
             if not booking or not booking.slot or not booking.user or not booking.user.email:
                 continue
-            if booking.user.email_opt_out:
-                continue        # unsubscribed: not a failure, so nothing to log
             if template_type != "sessionCancelled" and booking.status not in ("held", "confirmed"):
                 continue        # cancelled while this email waited its turn
             address = booking.user.email
@@ -6514,6 +6526,10 @@ def get_email_context(activity, template_type, base_context=None):
         admin_message_override = consolidate_admin_message(template_customizations)
         if admin_message_override:
             context['admin_message'] = admin_message_override
+
+    if template_type == 'signup_payment_first' and context.get('next_session'):
+        from utils_email_defaults import apply_place_held_text
+        apply_place_held_text(context, defaults)
 
     # Restore protected blocks to ensure they're never overridden
     context.update(protected_blocks)
