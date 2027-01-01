@@ -12991,11 +12991,20 @@ def survey_results(survey_id):
 
     survey = Survey.query.get_or_404(survey_id)
 
-    # Add pagination for responses
+    # The list of people. Filtered here, not in the browser, so a filter covers every page.
     page = request.args.get('page', 1, type=int)
     per_page = 10
+    status = request.args.get('status', '')
+    if status not in ('completed', 'in_progress'):
+        status = ''
 
-    response_pagination = SurveyResponse.query.filter_by(survey_id=survey_id).paginate(
+    list_query = SurveyResponse.query.filter_by(survey_id=survey_id)
+    if status == 'completed':
+        list_query = list_query.filter(SurveyResponse.completed.is_(True))
+    elif status == 'in_progress':
+        list_query = list_query.filter(SurveyResponse.completed.isnot(True))
+
+    response_pagination = list_query.order_by(SurveyResponse.id).paginate(
         page=page, per_page=per_page, error_out=False
     )
     responses = response_pagination.items
@@ -13059,6 +13068,14 @@ def survey_results(survey_id):
     in_progress_count = len(all_responses) - completed_count
     completion_rate = round((completed_count / len(all_responses) * 100) if all_responses else 0, 1)
 
+    tabs = [
+        {"label": label, "count": count, "active": status == value,
+         "url": url_for('survey_results', survey_id=survey_id, status=value or None)}
+        for label, value, count in (("Completed", "completed", completed_count),
+                                    ("In Progress", "in_progress", in_progress_count),
+                                    ("All", "", len(all_responses)))
+    ]
+
     return render_template("survey_results.html",
                          survey=survey,
                          responses=responses,
@@ -13068,7 +13085,8 @@ def survey_results(survey_id):
                          completed_count=completed_count,
                          in_progress_count=in_progress_count,
                          completion_rate=completion_rate,
-                         current_filters={})
+                         tabs=tabs,
+                         current_filters={"status": status} if status else {})
 
 
 @app.route("/send-survey-invitations/<int:survey_id>", methods=["POST"])
